@@ -1,0 +1,8 @@
+{
+  "name": "Matchly",
+  "description": "Dünya genelinde ligler ve kupalar için canlı maç skorları, kesintisiz saniyeli sayaç, kırmızı gol pozisyonu uyarıları, bahis oranları, kazanma yüzdeleri, xG, kadrolar ve oyuncu arama platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
