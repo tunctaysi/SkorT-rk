@@ -1199,9 +1199,25 @@ function normalizeDateParam(raw: unknown): string {
 }
 
 function parseClockSeconds(rawClock: unknown, displayClock: string): number {
-  if (typeof rawClock === 'number' && Number.isFinite(rawClock) && rawClock >= 0) {
-    return Math.floor(rawClock);
+  const numeric =
+    typeof rawClock === 'number' && Number.isFinite(rawClock) && rawClock >= 0
+      ? Math.floor(rawClock)
+      : null;
+
+  // Handle stoppage-time display clocks such as "90+2'", "90'+2'", "90+2:15", "45+1'"
+  const plusMatch = displayClock.match(/(\d+)'?\s*\+\s*(\d+)(?::(\d+))?/);
+  if (plusMatch) {
+    const regMin = parseInt(plusMatch[1], 10);
+    const addedMin = parseInt(plusMatch[2], 10);
+    const addedSec = plusMatch[3] ? parseInt(plusMatch[3], 10) : 0;
+    const fromDisplay = (regMin + addedMin) * 60 + addedSec;
+    return numeric !== null ? Math.max(numeric, fromDisplay) : fromDisplay;
   }
+
+  if (numeric !== null) {
+    return numeric;
+  }
+
   const match = displayClock.match(/(\d+)(?::(\d+))?/);
   if (match) {
     const mins = parseInt(match[1], 10);
@@ -1680,7 +1696,14 @@ function mapEspnEvent(event: Record<string, unknown>, leagueCfg: LeagueConfig, f
     ? 'Planlandı'
     : translateStatusText(rawStatusDetail);
   const displayClock = rawDisplayClock.match(/^\d/) ? rawDisplayClock : translateStatusText(rawDisplayClock);
-  const isStoppage = rawDisplayClock.includes('+');
+  const isStoppage =
+    rawDisplayClock.includes('+') ||
+    (leagueCfg.sport === 'soccer' &&
+      ((period === 1 && rawClockSeconds >= 45 * 60) ||
+        (period === 2 && rawClockSeconds >= 90 * 60) ||
+        (period === 3 && rawClockSeconds >= 105 * 60) ||
+        (period === 4 && rawClockSeconds >= 120 * 60) ||
+        (period < 3 && rawClockSeconds >= 90 * 60)));
 
   const venueObj = (comp.venue ?? {}) as Record<string, unknown>;
   const venueAddr = (venueObj.address ?? {}) as Record<string, unknown>;

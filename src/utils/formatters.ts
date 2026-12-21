@@ -93,9 +93,26 @@ export function parseDateInputValue(inputVal: string): string {
   return inputVal.replaceAll('-', '');
 }
 
+function parseStoppageClock(displayClock: string): { regMin: number; addedBaseSec: number } | null {
+  const plusMatch = displayClock.match(/(\d+)'?\s*\+\s*(\d+)(?::(\d+))?/);
+  if (!plusMatch) return null;
+  const regMin = parseInt(plusMatch[1], 10);
+  const addedMin = parseInt(plusMatch[2], 10);
+  const addedSec = plusMatch[3] ? parseInt(plusMatch[3], 10) : 0;
+  return { regMin, addedBaseSec: addedMin * 60 + addedSec };
+}
+
+function getSoccerRegBoundary(period: number, totalSec: number): number | null {
+  if (period === 1 && totalSec >= 45 * 60) return 45;
+  if (period === 3 && totalSec >= 105 * 60) return 105;
+  if (period === 4 && totalSec >= 120 * 60) return 120;
+  if (period < 3 && totalSec >= 90 * 60) return 90;
+  return null;
+}
+
 /**
  * Updates persistent monotonic clock anchors so live seconds NEVER rewind or jump back
- * when background auto-refresh returns the same minute mark (e.g. "21'").
+ * when background auto-refresh returns the same minute mark (e.g. "21'" or "90+2'").
  */
 export function updateClockAnchor(
   anchors: Map<string, ClockAnchor>,
@@ -105,26 +122,28 @@ export function updateClockAnchor(
   const existing = anchors.get(match.id);
   const isSoccer = match.sport === 'soccer';
 
-  // Parse stoppage format like "90+2'"
-  let regMin: number | undefined;
-  let addedBaseSec: number | undefined;
-  if (match.displayClock.includes('+')) {
-    const plusMatch = match.displayClock.match(/(\d+)\+(\d+)/);
-    if (plusMatch) {
-      regMin = parseInt(plusMatch[1], 10);
-      addedBaseSec = parseInt(plusMatch[2], 10) * 60;
-    }
-  }
+  const parsedStop = isSoccer ? parseStoppageClock(match.displayClock) : null;
+  const regMin = parsedStop?.regMin;
+  const addedBaseSec = parsedStop?.addedBaseSec;
+  const effectiveBaseSec =
+    parsedStop !== null
+      ? Math.max(match.rawClockSeconds, (parsedStop.regMin * 60) + parsedStop.addedBaseSec)
+      : Math.max(0, match.rawClockSeconds);
 
   if (!existing || match.isHalftime || match.state !== 'in' || existing.period !== match.period) {
+    const inferredReg = isSoccer ? (regMin ?? getSoccerRegBoundary(match.period, effectiveBaseSec) ?? undefined) : undefined;
+    const inferredAdded =
+      inferredReg !== undefined
+        ? (addedBaseSec ?? Math.max(0, effectiveBaseSec - inferredReg * 60))
+        : undefined;
     const fresh: ClockAnchor = {
-      baseSec: Math.max(0, match.rawClockSeconds),
+      baseSec: effectiveBaseSec,
       anchorMs: nowMs,
       period: match.period,
       isHalftime: match.isHalftime,
-      isStoppage: match.isStoppage,
-      regMin,
-      addedBaseSec,
+      isStoppage: match.isStoppage || inferredReg !== undefined,
+      regMin: inferredReg,
+      addedBaseSec: inferredAdded,
     };
     anchors.set(match.id, fresh);
     return fresh;
@@ -135,16 +154,20 @@ export function updateClockAnchor(
     ? existing.baseSec + elapsed
     : Math.max(0, existing.baseSec - elapsed);
 
-  // Stoppage transition
+  // Stoppage transition (e.g. "89:55" -> "90+1'")
   if (regMin !== undefined && !existing.isStoppage) {
+    const targetAdded = Math.max(
+      addedBaseSec ?? 0,
+      Math.max(0, currentPredicted - regMin * 60)
+    );
     const fresh: ClockAnchor = {
-      baseSec: Math.max(0, match.rawClockSeconds),
+      baseSec: Math.max(effectiveBaseSec, regMin * 60 + targetAdded),
       anchorMs: nowMs,
       period: match.period,
       isHalftime: false,
       isStoppage: true,
       regMin,
-      addedBaseSec,
+      addedBaseSec: targetAdded,
     };
     anchors.set(match.id, fresh);
     return fresh;
@@ -153,15 +176,21 @@ export function updateClockAnchor(
   if (isSoccer) {
     // Only snap anchor forward if upstream minute is ahead of our ticking clock
     // Never rewind seconds back to :00 when upstream still reports the same minute!
-    const upstreamMin = Math.floor(match.rawClockSeconds / 60);
+    const upstreamMin = Math.floor(effectiveBaseSec / 60);
     const predictedMin = Math.floor(currentPredicted / 60);
-    if (upstreamMin > predictedMin + 1 || (upstreamMin > predictedMin && match.rawClockSeconds > currentPredicted + 8)) {
+    if (upstreamMin > predictedMin + 1 || (upstreamMin > predictedMin && effectiveBaseSec > currentPredicted + 8)) {
+      const nextReg = regMin ?? existing.regMin ?? getSoccerRegBoundary(match.period, effectiveBaseSec) ?? undefined;
+      const nextAdded =
+        nextReg !== undefined
+          ? Math.max(0, effectiveBaseSec - nextReg * 60)
+          : undefined;
       const updated: ClockAnchor = {
         ...existing,
-        baseSec: match.rawClockSeconds,
+        baseSec: effectiveBaseSec,
         anchorMs: nowMs,
-        regMin,
-        addedBaseSec: addedBaseSec ?? existing.addedBaseSec,
+        isStoppage: nextReg !== undefined,
+        regMin: nextReg,
+        addedBaseSec: nextAdded,
       };
       anchors.set(match.id, updated);
       return updated;
@@ -185,6 +214,7 @@ export function updateClockAnchor(
 
 /**
  * Returns a smooth, monotonic ticking clock string with SECONDS for every live match.
+ * Soccer clocks automatically transition to "+" stoppage format after 45', 90', 105', and 120'.
  */
 export function getLiveClockDisplay(
   match: MatchSummaryCard,
@@ -204,7 +234,7 @@ export function getLiveClockDisplay(
   if (match.state === 'post') {
     const low = match.shortDetail.toLowerCase();
     if (low.includes('pen')) return { clockText: 'PEN', periodLabel: 'MS' };
-    if (low.includes('aet') || low.includes('ot')) return { clockText: 'UZT', periodLabel: 'MS' };
+    if (low.includes('uzt') || low.includes('aet') || low.includes('ot')) return { clockText: 'UZT', periodLabel: 'MS' };
     return { clockText: 'MS', periodLabel: '' };
   }
 
@@ -221,13 +251,36 @@ export function getLiveClockDisplay(
       const addedTotal = (anchor.addedBaseSec ?? 0) + elapsed;
       const addedMin = Math.floor(addedTotal / 60);
       const addedSec = addedTotal % 60;
+      const pLabel =
+        anchor.regMin <= 45
+          ? '1. Yarı Uzatma'
+          : anchor.regMin >= 105
+            ? 'Uzatma'
+            : '2. Yarı Uzatma';
       return {
         clockText: `${anchor.regMin}+${addedMin}:${String(addedSec).padStart(2, '0')}`,
-        periodLabel: match.period === 1 ? '1. Yarı' : '2. Yarı',
+        periodLabel: pLabel,
       };
     }
 
     const totalSec = baseSec + elapsed;
+    const regBoundary = getSoccerRegBoundary(match.period, totalSec);
+    if (regBoundary !== null) {
+      const addedTotal = Math.max(0, totalSec - regBoundary * 60);
+      const addedMin = Math.floor(addedTotal / 60);
+      const addedSec = addedTotal % 60;
+      const pLabel =
+        regBoundary === 45
+          ? '1. Yarı Uzatma'
+          : regBoundary >= 105
+            ? 'Uzatma'
+            : '2. Yarı Uzatma';
+      return {
+        clockText: `${regBoundary}+${addedMin}:${String(addedSec).padStart(2, '0')}`,
+        periodLabel: pLabel,
+      };
+    }
+
     const mins = Math.floor(totalSec / 60);
     const secs = totalSec % 60;
     const periodLabel =

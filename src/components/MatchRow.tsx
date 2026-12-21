@@ -192,7 +192,7 @@ export function MatchRow({
         </button>
 
         {/* Desktop Smooth Monotonic Live Clock with SECONDS */}
-        <div className="hidden sm:flex w-[76px] shrink-0 flex-col justify-center">
+        <div className="hidden sm:flex w-[92px] shrink-0 flex-col justify-center">
           <div className="flex items-center gap-1.5">
             {isLive && !match.isHalftime && (
               <span
