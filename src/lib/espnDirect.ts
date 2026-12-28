@@ -23,6 +23,10 @@ export function markApiBackendUnavailable(): void {
   apiBackendUnavailable = true;
 }
 
+export function resetApiBackendUnavailable(): void {
+  apiBackendUnavailable = false;
+}
+
 export function isJsonApiResponse(res: Response): boolean {
   if (!res.ok) return false;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -126,16 +130,32 @@ const FLAGSHIP_SOCCER_SLUGS = new Set([
   'fra.1',
 ]);
 
-async function fetchJson(url: string, timeoutMs = 6500): Promise<Record<string, unknown>> {
+async function fetchJson(url: string, timeoutMs = 10000): Promise<Record<string, unknown>> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as Record<string, unknown>;
   } finally {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
   }
+}
+
+async function fetchJsonWithRetry(url: string, timeoutMs = 10000): Promise<Record<string, unknown>> {
+  try {
+    return await fetchJson(url, timeoutMs);
+  } catch {
+    return await fetchJson(url, timeoutMs);
+  }
+}
+
+function getTodayCompact(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
 }
 
 function sanitizeHex(raw: unknown, fallback: string): string {
@@ -614,17 +634,35 @@ export async function fetchScoreboardDirect(
       ? leagues.filter((l) => FLAGSHIP_SOCCER_SLUGS.has(l.slug))
       : leagues;
 
+  let succeededCount = 0;
   const tasks: Promise<void>[] = [];
 
   if (sport === 'soccer') {
     tasks.push(
-      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=${encodeURIComponent(date)}`)
-        .then((json) => {
+      fetchJsonWithRetry(
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=${encodeURIComponent(date)}`
+      )
+        .then(async (json) => {
+          succeededCount += 1;
           const events = Array.isArray(json.events) ? (json.events as Record<string, unknown>[]) : [];
           for (const ev of events) {
             const cfg = resolveLeagueConfigFromEvent(ev, 'soccer');
             const mapped = mapEvent(ev, cfg, now);
             if (mapped.id) byId.set(mapped.id, mapped);
+          }
+          if (events.length === 0 && date === getTodayCompact()) {
+            const todayJson = await fetchJson(
+              'https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard'
+            ).catch(() => null);
+            const todayEvents =
+              todayJson && Array.isArray(todayJson.events)
+                ? (todayJson.events as Record<string, unknown>[])
+                : [];
+            for (const ev of todayEvents) {
+              const cfg = resolveLeagueConfigFromEvent(ev, 'soccer');
+              const mapped = mapEvent(ev, cfg, now);
+              if (mapped.id) byId.set(mapped.id, mapped);
+            }
           }
         })
         .catch(() => {
@@ -635,8 +673,12 @@ export async function fetchScoreboardDirect(
 
   for (const cfg of leaguesToFetch) {
     tasks.push(
-      fetchJson(`https://site.api.espn.com/apis/site/v2/sports/${cfg.sport}/${cfg.slug}/scoreboard?dates=${encodeURIComponent(date)}`)
+      fetchJson(
+        `https://site.api.espn.com/apis/site/v2/sports/${cfg.sport}/${cfg.slug}/scoreboard?dates=${encodeURIComponent(date)}`,
+        9000
+      )
         .then((json) => {
+          succeededCount += 1;
           const events = Array.isArray(json.events) ? (json.events as Record<string, unknown>[]) : [];
           for (const ev of events) {
             const mapped = mapEvent(ev, cfg, now);
@@ -650,6 +692,10 @@ export async function fetchScoreboardDirect(
   }
 
   await Promise.all(tasks);
+
+  if (succeededCount === 0) {
+    throw new Error('All upstream ESPN scoreboard requests failed');
+  }
 
   const matches = Array.from(byId.values());
   const stateRank = { in: 0, pre: 1, post: 2 };

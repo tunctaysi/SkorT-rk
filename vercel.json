@@ -1,0 +1,14 @@
+{
+  "rewrites": [
+    { "source": "/api/health", "destination": "/api/proxy?route=health" },
+    { "source": "/api/leagues", "destination": "/api/proxy?route=leagues" },
+    { "source": "/api/live", "destination": "/api/proxy?route=live" },
+    { "source": "/api/scoreboard", "destination": "/api/proxy?route=scoreboard" },
+    { "source": "/api/team-logo", "destination": "/api/proxy?route=team-logo" },
+    { "source": "/api/players", "destination": "/api/proxy?route=players" },
+    { "source": "/api/teams/search", "destination": "/api/proxy?route=teams-search" },
+    { "source": "/api/standings/:sport/:league", "destination": "/api/proxy?route=standings&sport=:sport&league=:league" },
+    { "source": "/api/match/:sport/:league/:eventId", "destination": "/api/proxy?route=match&sport=:sport&league=:league&eventId=:eventId" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

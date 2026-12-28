@@ -94,6 +94,7 @@ import {
   isApiBackendUnavailable,
   isJsonApiResponse,
   markApiBackendUnavailable,
+  resetApiBackendUnavailable,
 } from './lib/espnDirect';
 
 function getDayStripParts(dateStr: string, lang: Lang): { top: string; sub: string } {
@@ -523,8 +524,9 @@ export default function App() {
   }, [processIncomingMatches]);
 
   const fetchScoreboard = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; resetApi?: boolean }) => {
       const silent = opts?.silent === true;
+      if (opts?.resetApi) resetApiBackendUnavailable();
       if (!silent) {
         setLoading(true);
         setError(null);
@@ -1560,7 +1562,7 @@ export default function App() {
                     <span>{error}</span>
                     <button
                       type="button"
-                      onClick={() => fetchScoreboard({ silent: false })}
+                      onClick={() => fetchScoreboard({ silent: false, resetApi: true })}
                       className="px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer whitespace-nowrap"
                       style={{ backgroundColor: 'var(--accent-brand)' }}
                     >
