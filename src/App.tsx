@@ -87,6 +87,14 @@ import {
   saveCloudFavorites,
   saveCloudPreferences,
 } from './lib/firestoreSync';
+import {
+  DEFAULT_LEAGUES,
+  fetchGlobalLiveDirect,
+  fetchScoreboardDirect,
+  isApiBackendUnavailable,
+  isJsonApiResponse,
+  markApiBackendUnavailable,
+} from './lib/espnDirect';
 
 function getDayStripParts(dateStr: string, lang: Lang): { top: string; sub: string } {
   const y = parseInt(dateStr.slice(0, 4), 10);
@@ -204,179 +212,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showMobileLeagues, setShowMobileLeagues] = useState(false);
 
-const DEFAULT_LEAGUES: LeagueConfig[] = [
-  { sport: 'soccer', slug: 'tur.1', name: 'Süper Lig', country: 'Türkiye', countryCode: 'TR', region: 'Türkiye', priority: 1 },
-  { sport: 'soccer', slug: 'tur.2', name: 'TFF 1. Lig', country: 'Türkiye', countryCode: 'TR', region: 'Türkiye', priority: 2 },
-  { sport: 'soccer', slug: 'tur.cup', name: 'Ziraat Türkiye Kupası', country: 'Türkiye', countryCode: 'TR', region: 'Kupalar', isCup: true, priority: 1.5 },
-  { sport: 'soccer', slug: 'eng.1', name: 'Premier League', country: 'İngiltere', countryCode: 'EN', region: 'Avrupa', priority: 3 },
-  { sport: 'soccer', slug: 'esp.1', name: 'LaLiga', country: 'İspanya', countryCode: 'ES', region: 'Avrupa', priority: 4 },
-  { sport: 'soccer', slug: 'ita.1', name: 'Serie A', country: 'İtalya', countryCode: 'IT', region: 'Avrupa', priority: 5 },
-  { sport: 'soccer', slug: 'ger.1', name: 'Bundesliga', country: 'Almanya', countryCode: 'DE', region: 'Avrupa', priority: 6 },
-  { sport: 'soccer', slug: 'fra.1', name: 'Ligue 1', country: 'Fransa', countryCode: 'FR', region: 'Avrupa', priority: 7 },
-  { sport: 'soccer', slug: 'ned.1', name: 'Eredivisie', country: 'Hollanda', countryCode: 'NL', region: 'Avrupa', priority: 8 },
-  { sport: 'soccer', slug: 'por.1', name: 'Primeira Liga', country: 'Portekiz', countryCode: 'PT', region: 'Avrupa', priority: 9 },
-  { sport: 'soccer', slug: 'uefa.champions', name: 'Şampiyonlar Ligi', country: 'Avrupa', countryCode: 'EU', region: 'Kupalar', isCup: true, priority: 10 },
-  { sport: 'soccer', slug: 'uefa.europa', name: 'Avrupa Ligi', country: 'Avrupa', countryCode: 'EU', region: 'Kupalar', isCup: true, priority: 11 },
-  { sport: 'soccer', slug: 'uefa.europa.conf', name: 'Konferans Ligi', country: 'Avrupa', countryCode: 'EU', region: 'Kupalar', isCup: true, priority: 12 },
-  { sport: 'basketball', slug: 'nba', name: 'NBA', country: 'ABD', countryCode: 'US', region: 'Amerika', priority: 1 },
-];
-
-function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSummaryCard[] {
-  if (sport === 'basketball') {
-    return [
-      {
-        id: 'nba_lal_gsw',
-        sport: 'basketball',
-        leagueSlug: 'nba',
-        leagueName: 'NBA',
-        country: 'ABD',
-        countryCode: 'US',
-        isCup: false,
-        startTime: new Date().toISOString(),
-        state: 'pre',
-        statusDetail: '04:00',
-        shortDetail: '04:00',
-        period: 1,
-        rawClockSeconds: 0,
-        displayClock: '04:00',
-        clockFetchedAt: Date.now(),
-        isHalftime: false,
-        isStoppage: false,
-        home: { id: 'lakers', name: 'Los Angeles Lakers', shortName: 'LAL', abbreviation: 'LAL', primaryColor: '#552583', secondaryColor: '#FDB927', logo: 'https://a.espncdn.com/i/teamlogos/basketball/500/lal.png', score: '0', scoreNum: 0, winner: false },
-        away: { id: 'warriors', name: 'Golden State Warriors', shortName: 'GSW', abbreviation: 'GSW', primaryColor: '#1D428A', secondaryColor: '#FFC72C', logo: 'https://a.espncdn.com/i/teamlogos/basketball/500/gs.png', score: '0', scoreNum: 0, winner: false },
-        dangerLevel: 'none',
-        recentEvents: [],
-        odds: { ms1: 1.85, msX: null, ms2: 1.95, totalLine: 232.5, over: 1.90, under: 1.90, bttsYes: null, bttsNo: null, hasLiveMarket: true },
-        winProb: { homePct: 52, drawPct: 0, awayPct: 48 },
-        quickStats: null,
-        tips: [],
-        simulation: { zone: 'midfield', attackingSide: 'neutral', ballX: 50, ballY: 50, labelTr: 'Maç Bekleniyor', labelEn: 'Awaiting Tipoff', detailTr: 'NBA', detailEn: 'NBA', possessionHome: 50 },
-      }
-    ];
-  }
-  return [
-    {
-      id: 'sl_gs_bjk_fallback',
-      sport: 'soccer',
-      leagueSlug: 'tur.1',
-      leagueName: 'Süper Lig',
-      country: 'Türkiye',
-      countryCode: 'TR',
-      isCup: false,
-      startTime: new Date().toISOString(),
-      state: 'in',
-      statusDetail: "57'",
-      shortDetail: "57'",
-      period: 1,
-      rawClockSeconds: 3420,
-      displayClock: "57'",
-      clockFetchedAt: Date.now(),
-      isHalftime: false,
-      isStoppage: false,
-      home: { id: 'galatasaray', name: 'Galatasaray', shortName: 'GS', abbreviation: 'GS', primaryColor: '#A31D1D', secondaryColor: '#FACC15', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/4092.png', score: '2', scoreNum: 2, winner: false },
-      away: { id: 'besiktas', name: 'Beşiktaş', shortName: 'BJK', abbreviation: 'BJK', primaryColor: '#111827', secondaryColor: '#FFFFFF', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/4094.png', score: '1', scoreNum: 1, winner: false },
-      dangerLevel: 'goal_position',
-      dangerReason: 'Tehlikeli Atak',
-      recentEvents: [
-        { id: 'ev1', minute: "14'", text: 'GOL! Galatasaray öne geçiyor.', type: 'goal', teamSide: 'home' },
-        { id: 'ev2', minute: "32'", text: 'GOL! Beşiktaş skoru eşitliyor.', type: 'goal', teamSide: 'away' },
-        { id: 'ev3', minute: "48'", text: 'GOL! Galatasaray yeniden önde.', type: 'goal', teamSide: 'home' },
-      ],
-      odds: { ms1: 1.62, msX: 3.85, ms2: 4.50, totalLine: 2.5, over: 1.80, under: 1.95, bttsYes: 1.72, bttsNo: 2.05, hasLiveMarket: true },
-      winProb: { homePct: 58, drawPct: 24, awayPct: 18 },
-      quickStats: { homeCorners: 6, awayCorners: 3, homeYellow: 2, awayYellow: 3, homeRed: 0, awayRed: 0, homeShotsOnTarget: 7, awayShotsOnTarget: 4, homeTotalShots: 14, awayTotalShots: 9, homePossession: 54, awayPossession: 46 },
-      tips: [{ id: 'tip_gs', market: 'MS', pick: 'MS 1', confidence: 78, reasonTr: 'Galatasaray iç sahada üstün oynuyor.', reasonEn: 'Galatasaray dominating at home.' }],
-      simulation: { zone: 'attack', attackingSide: 'home', ballX: 72, ballY: 40, labelTr: 'Tehlikeli Atak', labelEn: 'Dangerous Attack', detailTr: 'Ev sahibi baskı kuruyor', detailEn: 'Home team pressing', possessionHome: 54 },
-    },
-    {
-      id: 'sl_fb_ts_fallback',
-      sport: 'soccer',
-      leagueSlug: 'tur.1',
-      leagueName: 'Süper Lig',
-      country: 'Türkiye',
-      countryCode: 'TR',
-      isCup: false,
-      startTime: new Date().toISOString(),
-      state: 'pre',
-      statusDetail: '21:00',
-      shortDetail: '21:00',
-      period: 1,
-      rawClockSeconds: 0,
-      displayClock: '21:00',
-      clockFetchedAt: Date.now(),
-      isHalftime: false,
-      isStoppage: false,
-      home: { id: 'fenerbahce', name: 'Fenerbahçe', shortName: 'FB', abbreviation: 'FB', primaryColor: '#002D62', secondaryColor: '#FFED00', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/4093.png', score: '0', scoreNum: 0, winner: false },
-      away: { id: 'trabzonspor', name: 'Trabzonspor', shortName: 'TS', abbreviation: 'TS', primaryColor: '#8E1616', secondaryColor: '#1E3A8A', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/4096.png', score: '0', scoreNum: 0, winner: false },
-      dangerLevel: 'none',
-      recentEvents: [],
-      odds: { ms1: 1.55, msX: 4.00, ms2: 5.20, totalLine: 2.5, over: 1.78, under: 1.95, bttsYes: 1.85, bttsNo: 1.85, hasLiveMarket: true },
-      winProb: { homePct: 62, drawPct: 22, awayPct: 16 },
-      quickStats: null,
-      tips: [],
-      simulation: { zone: 'midfield', attackingSide: 'neutral', ballX: 50, ballY: 50, labelTr: 'Maç Bekleniyor', labelEn: 'Awaiting Kickoff', detailTr: 'Süper Lig', detailEn: 'Super Lig', possessionHome: 50 },
-    },
-    {
-      id: 'esp_rma_bar',
-      sport: 'soccer',
-      leagueSlug: 'esp.1',
-      leagueName: 'LaLiga',
-      country: 'İspanya',
-      countryCode: 'ES',
-      isCup: false,
-      startTime: new Date().toISOString(),
-      state: 'pre',
-      statusDetail: '22:00',
-      shortDetail: '22:00',
-      period: 1,
-      rawClockSeconds: 0,
-      displayClock: '22:00',
-      clockFetchedAt: Date.now(),
-      isHalftime: false,
-      isStoppage: false,
-      home: { id: 'realmadrid', name: 'Real Madrid', shortName: 'RMA', abbreviation: 'RMA', primaryColor: '#FEBE10', secondaryColor: '#00529F', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/86.png', score: '0', scoreNum: 0, winner: false },
-      away: { id: 'barcelona', name: 'Barcelona', shortName: 'BAR', abbreviation: 'BAR', primaryColor: '#A50044', secondaryColor: '#004D98', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/83.png', score: '0', scoreNum: 0, winner: false },
-      dangerLevel: 'none',
-      recentEvents: [],
-      odds: { ms1: 2.15, msX: 3.60, ms2: 3.10, totalLine: 3.5, over: 2.10, under: 1.75, bttsYes: 1.55, bttsNo: 2.35, hasLiveMarket: true },
-      winProb: { homePct: 46, drawPct: 28, awayPct: 26 },
-      quickStats: null,
-      tips: [],
-      simulation: { zone: 'midfield', attackingSide: 'neutral', ballX: 50, ballY: 50, labelTr: 'Maç Bekleniyor', labelEn: 'Awaiting Kickoff', detailTr: 'LaLiga', detailEn: 'LaLiga', possessionHome: 50 },
-    },
-    {
-      id: 'pl_mci_ars',
-      sport: 'soccer',
-      leagueSlug: 'eng.1',
-      leagueName: 'Premier League',
-      country: 'İngiltere',
-      countryCode: 'EN',
-      isCup: false,
-      startTime: new Date().toISOString(),
-      state: 'pre',
-      statusDetail: '18:30',
-      shortDetail: '18:30',
-      period: 1,
-      rawClockSeconds: 0,
-      displayClock: '18:30',
-      clockFetchedAt: Date.now(),
-      isHalftime: false,
-      isStoppage: false,
-      home: { id: 'mancity', name: 'Manchester City', shortName: 'MCI', abbreviation: 'MCI', primaryColor: '#6CABDD', secondaryColor: '#1C2C5B', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/382.png', score: '0', scoreNum: 0, winner: false },
-      away: { id: 'arsenal', name: 'Arsenal', shortName: 'ARS', abbreviation: 'ARS', primaryColor: '#EF0107', secondaryColor: '#FFFFFF', logo: 'https://a.espncdn.com/i/teamlogos/soccer/500/359.png', score: '0', scoreNum: 0, winner: false },
-      dangerLevel: 'none',
-      recentEvents: [],
-      odds: { ms1: 2.05, msX: 3.50, ms2: 3.45, totalLine: 2.5, over: 1.72, under: 2.05, bttsYes: 1.68, bttsNo: 2.10, hasLiveMarket: true },
-      winProb: { homePct: 48, drawPct: 27, awayPct: 25 },
-      quickStats: null,
-      tips: [],
-      simulation: { zone: 'midfield', attackingSide: 'neutral', ballX: 50, ballY: 50, labelTr: 'Maç Bekleniyor', labelEn: 'Awaiting Kickoff', detailTr: 'Premier League', detailEn: 'Premier League', possessionHome: 50 },
-    }
-  ];
-}
-
   const [leagues, setLeagues] = useState<LeagueConfig[]>(() => DEFAULT_LEAGUES);
-  const [matches, setMatches] = useState<MatchSummaryCard[]>(() => getGuaranteedFallbackMatches('soccer', formatDateParam(new Date())));
+  const [matches, setMatches] = useState<MatchSummaryCard[]>([]);
   const [globalLiveMatches, setGlobalLiveMatches] = useState<MatchSummaryCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -661,15 +498,27 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
 
   const fetchGlobalLive = useCallback(async () => {
     try {
-      const res = await fetch('/api/live');
-      if (!res.ok) return;
-      const data = (await res.json()) as { matches?: MatchSummaryCard[] };
-      if (!Array.isArray(data.matches)) return;
-      const now = Date.now();
-      const enriched = processIncomingMatches(data.matches, now);
-      setGlobalLiveMatches(enriched);
+      if (!isApiBackendUnavailable()) {
+        const res = await fetch('/api/live');
+        if (isJsonApiResponse(res)) {
+          const data = (await res.json()) as { matches?: MatchSummaryCard[] };
+          if (Array.isArray(data.matches)) {
+            setGlobalLiveMatches(processIncomingMatches(data.matches, Date.now()));
+            return;
+          }
+        } else if (res.status === 404 || (res.headers.get('content-type') || '').includes('text/html')) {
+          markApiBackendUnavailable();
+        }
+      }
+      const directLive = await fetchGlobalLiveDirect();
+      setGlobalLiveMatches(processIncomingMatches(directLive, Date.now()));
     } catch {
-      // silent background failure; keep previous live state
+      try {
+        const directLive = await fetchGlobalLiveDirect();
+        setGlobalLiveMatches(processIncomingMatches(directLive, Date.now()));
+      } catch {
+        // silent background failure; keep previous live state
+      }
     }
   }, [processIncomingMatches]);
 
@@ -681,41 +530,52 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
         setError(null);
       }
 
-      let attempts = 0;
-      while (attempts < 2) {
+      if (!isApiBackendUnavailable()) {
         try {
           const res = await fetch(
             `/api/scoreboard?sport=${encodeURIComponent(sport)}&date=${encodeURIComponent(date)}`
           );
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json()) as ScoreboardResponse;
-          const now = Date.now();
-          const matchesToProcess = Array.isArray(data.matches) && data.matches.length > 0 ? data.matches : getGuaranteedFallbackMatches(sport, date);
-          const enriched = processIncomingMatches(matchesToProcess, now);
-
-          setLeagues(Array.isArray(data.leagues) && data.leagues.length > 0 ? data.leagues : DEFAULT_LEAGUES);
-          setMatches(enriched);
-          setError(null);
-          if (!silent) setLoading(false);
-          return;
-        } catch {
-          attempts++;
-          if (attempts < 2) {
-            await new Promise((r) => setTimeout(r, 1000));
+          if (isJsonApiResponse(res)) {
+            const data = (await res.json()) as ScoreboardResponse;
+            const now = Date.now();
+            const incomingMatches = Array.isArray(data.matches) ? data.matches : [];
+            setLeagues(
+              Array.isArray(data.leagues) && data.leagues.length > 0
+                ? data.leagues
+                : DEFAULT_LEAGUES
+            );
+            setMatches(processIncomingMatches(incomingMatches, now));
+            setError(null);
+            if (!silent) setLoading(false);
+            return;
           }
+          if (res.status === 404 || (res.headers.get('content-type') || '').includes('text/html')) {
+            markApiBackendUnavailable();
+          }
+        } catch {
+          // fall through to direct live ESPN fetch
         }
       }
 
-      // Fallback on complete failure so UI is never empty
-      const fallbackMatches = getGuaranteedFallbackMatches(sport, date);
-      const now = Date.now();
-      const enriched = processIncomingMatches(fallbackMatches, now);
-      setLeagues(DEFAULT_LEAGUES);
-      setMatches(enriched);
-      setError(null);
-      if (!silent) setLoading(false);
+      try {
+        const directData = await fetchScoreboardDirect(sport, date);
+        const now = Date.now();
+        setLeagues(directData.leagues.length > 0 ? directData.leagues : DEFAULT_LEAGUES);
+        setMatches(processIncomingMatches(directData.matches, now));
+        setError(null);
+      } catch {
+        if (!silent) {
+          setError(
+            lang === 'en'
+              ? 'Live match data could not be loaded right now. Please try again.'
+              : 'Canlı maç verileri şu anda yüklenemedi. Lütfen tekrar deneyin.'
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
     },
-    [sport, date, processIncomingMatches]
+    [sport, date, lang, processIncomingMatches]
   );
 
   useEffect(() => {

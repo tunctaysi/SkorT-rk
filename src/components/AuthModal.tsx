@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { X, LogOut, UserCheck, Star, Palette, AtSign, Crown, Info, Trophy, CheckCircle2, XCircle, Clock, Camera, Trash2 } from 'lucide-react';
 import type { ArenaCoupon, ArenaUserStats, PublicUser, ThemeId, UserPreferences } from '../types/match';
 import {
+  loadFavoriteLeagues,
+  loadFavorites,
   loginLocalUser,
   logoutLocalUser,
   quickSignInWithUsername,
@@ -12,7 +14,7 @@ import {
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { ensureAndLoadCloudProfile, saveCloudProfileIdentity } from '../lib/firestoreSync';
 import { THEME_OPTIONS } from '../utils/formatters';
-import { db } from '../lib/firebase';
+import { db, getFirebaseAuthErrorMessage } from '../lib/firebase';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 
 interface AuthModalProps {
@@ -241,11 +243,16 @@ export function AuthModal({
     setBusy(true);
     try {
       const fbUser = await signInWithGoogle();
-      const cloud = await ensureAndLoadCloudProfile(fbUser, {
-        favoriteMatches: [],
-        favoriteLeagues: [],
-        prefs,
-      });
+      let cloud: Awaited<ReturnType<typeof ensureAndLoadCloudProfile>> = null;
+      try {
+        cloud = await ensureAndLoadCloudProfile(fbUser, {
+          favoriteMatches: loadFavorites(null),
+          favoriteLeagues: loadFavoriteLeagues(null),
+          prefs,
+        });
+      } catch {
+        // Cloud sync failed transiently; still let the authenticated Google user proceed
+      }
       const fallbackHandle =
         sanitizeUsername(fbUser.displayName || fbUser.email?.split('@')[0] || 'Taraftar') ||
         'Taraftar';
@@ -258,8 +265,8 @@ export function AuthModal({
         createdAt: new Date().toISOString(),
       });
       onClose();
-    } catch {
-      setError('Google ile giriş iptal edildi veya tamamlanamadı. Lütfen tekrar deneyin.');
+    } catch (err) {
+      setError(getFirebaseAuthErrorMessage(err));
     } finally {
       setBusy(false);
     }

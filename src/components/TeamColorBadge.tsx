@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Shield } from 'lucide-react';
+import { isApiBackendUnavailable } from '../lib/espnDirect';
 
 interface TeamColorBadgeProps {
   primaryColor?: string;
@@ -54,6 +55,9 @@ function buildLogoCandidates(rawLogo: string | undefined, isDark: boolean): stri
   const isEspn = /^https:\/\/([a-z0-9-]+\.)*espncdn\.com\//i.test(normalized);
 
   if (isEspn) {
+    if (isApiBackendUnavailable()) {
+      return [normalized];
+    }
     const themeParam = isDark ? '&theme=dark' : '';
     const proxied = `/api/team-logo?url=${encodeURIComponent(normalized)}${themeParam}`;
     const list = [proxied];
