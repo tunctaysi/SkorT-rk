@@ -1497,6 +1497,7 @@ export default async function handler(req: any, res: any) {
         : Array.isArray(json.plays)
           ? (json.plays as Record<string, unknown>[]).slice(-30)
           : [];
+      const seenEventKeys = new Set<string>();
       const events = rawKeyEvents
         .map((ke, idx) => {
           const typeObj = (ke.type ?? {}) as Record<string, unknown>;
@@ -1511,6 +1512,20 @@ export default async function handler(req: any, res: any) {
           const teamSide: 'home' | 'away' | 'neutral' =
             tId && tId === homeId ? 'home' : tId && tId === awayId ? 'away' : 'neutral';
           const rawType = String(typeObj.text ?? '').toLowerCase();
+          const fullText = typeof ke.text === 'string' ? ke.text.trim() : '';
+          const shortText = typeof ke.shortText === 'string' ? ke.shortText.trim() : '';
+          // Prefer full text because ESPN truncates shortText at ~32 chars
+          const rawMessage = fullText || shortText || String(typeObj.text ?? (playerName || ''));
+          if (!rawMessage) return null;
+          // Skip redundant generic delay entries that carry no player/detail
+          if (!fullText && !shortText && (rawType === 'start delay' || rawType === 'end delay')) {
+            return null;
+          }
+          const minute = String(clockObj.displayValue ?? '');
+          const dedupeKey = `${minute}|${rawMessage.toLowerCase()}`;
+          if (seenEventKeys.has(dedupeKey)) return null;
+          seenEventKeys.add(dedupeKey);
+
           let type = 'info';
           if (rawType.includes('own goal')) type = 'own_goal';
           else if (rawType.includes('penalty') && rawType.includes('goal')) type = 'penalty';
@@ -1518,17 +1533,20 @@ export default async function handler(req: any, res: any) {
           else if (rawType.includes('red card')) type = 'red_card';
           else if (rawType.includes('yellow card')) type = 'yellow_card';
           else if (rawType.includes('substitution')) type = 'substitution';
+          else if (rawType.includes('corner')) type = 'corner';
+          else if (rawType.includes('shot') || rawType.includes('attempt')) type = 'shot';
           return {
             id: `${eventId}-ev-${idx}`,
-            minute: String(clockObj.displayValue ?? ''),
-            text: String(ke.shortText ?? ke.text ?? typeObj.text ?? (playerName || 'Olay')),
+            minute,
+            text: rawMessage,
             type,
             teamSide,
             player: playerName,
           };
         })
+        .filter((ev): ev is NonNullable<typeof ev> => ev !== null)
         .reverse()
-        .slice(0, 25);
+        .slice(0, 30);
 
       const boxscore = (json.boxscore ?? {}) as Record<string, unknown>;
       const teamsStats = Array.isArray(boxscore.teams) ? (boxscore.teams as Record<string, unknown>[]) : [];
@@ -1675,11 +1693,22 @@ export default async function handler(req: any, res: any) {
         attendance: typeof gameInfo.attendance === 'number' ? gameInfo.attendance : undefined,
         officials,
         events,
-        commentary: events.slice(0, 12).map((e, i) => ({
+        commentary: events.slice(0, 20).map((e, i) => ({
           id: `c-${i}`,
           minute: e.minute,
           text: e.text,
-          type: e.type === 'goal' || e.type === 'penalty' || e.type === 'own_goal' ? 'goal' : e.type === 'yellow_card' || e.type === 'red_card' ? 'card' : 'info',
+          type:
+            e.type === 'goal' || e.type === 'penalty' || e.type === 'own_goal'
+              ? 'goal'
+              : e.type === 'yellow_card' || e.type === 'red_card'
+                ? 'card'
+                : e.type === 'substitution'
+                  ? 'sub'
+                  : e.type === 'corner'
+                    ? 'corner'
+                    : e.type === 'shot'
+                      ? 'shot'
+                      : 'info',
           teamSide: e.teamSide,
         })),
         stats,
@@ -1699,10 +1728,20 @@ export default async function handler(req: any, res: any) {
           attackingSide: 'neutral',
           ballX: 50,
           ballY: 50,
-          labelTr: state === 'in' ? 'Oyun Sürüyor' : state === 'post' ? 'Maç Bitti' : 'Maç Bekleniyor',
+          labelTr: state === 'in' ? 'Oyun Sürüyor' : state === 'post' ? 'Maç Sona Erdi' : 'Santra Bekleniyor',
           labelEn: state === 'in' ? 'In Play' : state === 'post' ? 'Full Time' : 'Awaiting Kickoff',
-          detailTr: league,
-          detailEn: league,
+          detailTr:
+            state === 'post'
+              ? 'Karşılaşma tamamlandı.'
+              : state === 'in'
+                ? `${translateLeagueName(league, league)} canlı karşılaşma sürüyor.`
+                : 'Maç başlamadan önce top orta noktada.',
+          detailEn:
+            state === 'post'
+              ? 'The match has concluded.'
+              : state === 'in'
+                ? `${translateLeagueName(league, league)} live match in progress.`
+                : 'Ball is on the center spot before kick-off.',
           possessionHome: quickStats?.homePossession ?? 50,
         },
         dangerLevel: 'none',

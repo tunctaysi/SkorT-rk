@@ -95,6 +95,7 @@ export interface MatchEventItem {
     | 'yellow_card'
     | 'red_card'
     | 'substitution'
+    | 'corner'
     | 'shot'
     | 'var'
     | 'info';

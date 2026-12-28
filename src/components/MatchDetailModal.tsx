@@ -40,6 +40,11 @@ import type {
 } from '../types/match';
 import { formatOdd, getLiveClockDisplay, type ClockAnchor } from '../utils/formatters';
 import { UI_TEXT } from '../utils/i18n';
+import {
+  translateCommentaryTextTr,
+  translateInjuryTextTr,
+  translatePeriodTextTr,
+} from '../utils/matchTurkish';
 import { filterProfanity } from '../utils/profanity';
 import { TeamColorBadge } from './TeamColorBadge';
 import { MatchSimulation } from './MatchSimulation';
@@ -341,13 +346,47 @@ export function MatchDetailModal({
     match.dangerLevel === 'goal_position';
   const dangerText = match.dangerReason ?? detail?.dangerReason ?? 'Kritik atak';
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+
+    // Lock background page scroll while modal is open
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    // Support mobile hardware back button / swipe-back gesture
+    let poppedByUser = false;
+    try {
+      window.history.pushState({ golebakMatchModal: true }, '');
+    } catch {
+      // ignore restricted history environments
+    }
+    const onPopState = () => {
+      poppedByUser = true;
+      onCloseRef.current();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('popstate', onPopState);
+      document.body.style.overflow = prevOverflow;
+      if (!poppedByUser && window.history.state?.golebakMatchModal) {
+        try {
+          window.history.back();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -518,45 +557,96 @@ export function MatchDetailModal({
   const odds = detail?.odds ?? match.odds;
   const winProb = detail?.winProb ?? match.winProb;
   const qs = detail?.quickStats ?? match.quickStats;
-  const sim = detail?.simulation ?? match.simulation;
+  const rawSim = detail?.simulation ?? match.simulation;
+  const sim =
+    lang === 'tr'
+      ? {
+          ...rawSim,
+          labelTr: translateCommentaryTextTr(rawSim.labelTr) || rawSim.labelTr,
+          detailTr: translateCommentaryTextTr(rawSim.detailTr) || rawSim.detailTr,
+        }
+      : rawSim;
   const tips = detail?.tips?.length ? detail.tips : match.tips;
-  const commentary = detail?.commentary ?? [];
+  const rawCommentary =
+    detail?.commentary && detail.commentary.length > 0
+      ? detail.commentary
+      : (detail?.events ?? []).map((ev, i) => ({
+          id: ev.id || `ev-${i}`,
+          minute: ev.minute,
+          text: ev.text,
+          type:
+            ev.type === 'goal' || ev.type === 'penalty' || ev.type === 'own_goal'
+              ? 'goal'
+              : ev.type === 'yellow_card' || ev.type === 'red_card'
+                ? 'card'
+                : ev.type === 'substitution'
+                  ? 'sub'
+                  : ev.type === 'corner'
+                    ? 'corner'
+                    : ev.type === 'shot'
+                      ? 'shot'
+                      : 'info',
+          teamSide: ev.teamSide,
+        }));
+  const commentary = rawCommentary.map((cm) => ({
+    ...cm,
+    text: lang === 'tr' ? translateCommentaryTextTr(cm.text) : cm.text,
+  }));
+  const localizedClockText = lang === 'tr' ? translatePeriodTextTr(clockText) : clockText;
+  const localizedPeriodLabel =
+    lang === 'tr'
+      ? translatePeriodTextTr(periodLabel || match.shortDetail)
+      : periodLabel || match.shortDetail;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-50 w-full max-w-full overflow-hidden flex items-end sm:items-center justify-center p-0 sm:p-5 bg-black/65 backdrop-blur-xs"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${match.home.name} - ${match.away.name}`}
     >
       <div
-        className="w-full max-w-3xl h-[100dvh] sm:h-auto sm:max-h-[92vh] flex flex-col rounded-none sm:rounded-2xl border-0 sm:border overflow-hidden shadow-2xl"
+        className="w-full max-w-full sm:max-w-3xl min-w-0 h-[100dvh] sm:h-auto sm:max-h-[92vh] flex flex-col rounded-none sm:rounded-2xl border-0 sm:border overflow-hidden shadow-2xl"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: isGoalPosition ? 'rgba(239,68,68,0.85)' : 'var(--border-strong)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Bar */}
+        {/* Top Bar (safe-area aware with clear mobile Back + Close buttons) */}
         <div
-          className="flex items-center justify-between px-4 py-3 border-b"
+          className="shrink-0 w-full min-w-0 pt-safe flex items-center justify-between gap-2 px-3 sm:px-4 pb-3 border-b"
           style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
         >
-          <div className="min-w-0 flex items-center gap-2 text-xs">
+          <div className="min-w-0 flex-1 flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg border text-xs font-bold shrink-0 cursor-pointer"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-primary)',
+              }}
+              aria-label={lang === 'en' ? 'Back' : 'Geri'}
+            >
+              <ChevronLeft className="w-4 h-4 -ml-0.5" aria-hidden="true" />
+              <span>{lang === 'en' ? 'Back' : 'Geri'}</span>
+            </button>
             <span className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
               {match.leagueName}
             </span>
-            <span style={{ color: 'var(--text-muted)' }}>·</span>
-            <span className="truncate" style={{ color: 'var(--text-muted)' }}>
+            <span className="shrink-0 hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+            <span className="truncate hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
               {match.country}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onToggleFavorite(match.id)}
-              className="p-2 rounded-lg border cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border cursor-pointer shrink-0"
               style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
               aria-label="Favori"
             >
@@ -569,18 +659,18 @@ export function MatchDetailModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg border cursor-pointer"
-              style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
-              aria-label="Kapat"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border cursor-pointer shrink-0"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+              aria-label={lang === 'en' ? 'Close' : 'Kapat'}
             >
-              <X className="w-4 h-4" />
+              <X className="w-4.5 h-4.5" />
             </button>
           </div>
         </div>
 
         {/* Red flashing banner */}
         {isGoalPosition && (
-          <div className="px-4 py-2 flex items-center justify-center gap-2.5 animate-goal-flash">
+          <div className="shrink-0 px-4 py-2 flex items-center justify-center gap-2.5 animate-goal-flash">
             <span className="w-3 h-3 rounded-full bg-white animate-goal-light shrink-0" aria-hidden="true" />
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="text-sm font-extrabold tracking-wide">{t.goalPosition}</span>
@@ -590,7 +680,7 @@ export function MatchDetailModal({
 
         {/* Scoreboard Hero */}
         <div
-          className="px-4 sm:px-6 py-4 border-b"
+          className="shrink-0 w-full min-w-0 overflow-hidden px-3 sm:px-6 py-3.5 sm:py-4 border-b"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
         >
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
@@ -627,14 +717,14 @@ export function MatchDetailModal({
                   <span className="w-2 h-2 rounded-full animate-live-pulse" style={{ backgroundColor: 'var(--accent-brand)' }} aria-hidden="true" />
                 )}
                 <span className="font-mono-tabular text-sm font-bold" style={{ color: isLive ? 'var(--live-text)' : 'var(--text-muted)' }}>
-                  {clockText}
+                  {localizedClockText}
                 </span>
               </div>
               <div className="font-display text-4xl font-extrabold tabular-nums tracking-tight leading-none" style={{ color: 'var(--text-primary)' }}>
                 {match.state === 'pre' ? '–' : `${match.home.score || '0'} - ${match.away.score || '0'}`}
               </div>
               <div className="text-[11px] font-medium mt-1" style={{ color: 'var(--text-muted)' }}>
-                {periodLabel || match.shortDetail}
+                {localizedPeriodLabel}
               </div>
             </div>
 
@@ -667,11 +757,11 @@ export function MatchDetailModal({
           </div>
 
           {showBettingBulletin && (
-            <div className="mt-3 space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] font-mono-tabular font-semibold">
-                <span style={{ color: 'var(--text-primary)' }}>{t.winProbHome} %{winProb.homePct}</span>
-                {winProb.drawPct > 0 && <span style={{ color: 'var(--text-muted)' }}>{t.winProbDraw} %{winProb.drawPct}</span>}
-                <span style={{ color: 'var(--text-primary)' }}>{t.winProbAway} %{winProb.awayPct}</span>
+            <div className="mt-3 space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] font-mono-tabular font-semibold">
+                <span className="whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>{t.winProbHome} %{winProb.homePct}</span>
+                {winProb.drawPct > 0 && <span className="whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{t.winProbDraw} %{winProb.drawPct}</span>}
+                <span className="whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>{t.winProbAway} %{winProb.awayPct}</span>
               </div>
               <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                 <div className="h-full" style={{ width: `${winProb.homePct}%`, backgroundColor: match.home.primaryColor }} />
@@ -684,7 +774,7 @@ export function MatchDetailModal({
 
         {/* Detail Tabs (horizontally scrollable with arrow controls & wheel support) */}
         <div
-          className="relative shrink-0 border-b"
+          className="relative shrink-0 w-full min-w-0 max-w-full overflow-hidden border-b"
           style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
         >
           {canScrollLeft && (
@@ -776,7 +866,7 @@ export function MatchDetailModal({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4 pb-safe">
+        <div className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 space-y-4 pb-safe">
           {loading && !detail && (
             <div className="space-y-2.5 py-2">
               <div className="h-12 rounded-lg animate-pulse" style={{ backgroundColor: 'var(--bg-elevated)' }} />
@@ -801,7 +891,82 @@ export function MatchDetailModal({
           )}
 
           {tab === 'stats' && (
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
+              {/* Maç Anlatımı placed right above the 4 hero stats */}
+              <div
+                className="rounded-xl border overflow-hidden"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-strong)',
+                }}
+              >
+                <div
+                  className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-4 h-4 text-red-500 shrink-0" aria-hidden="true" />
+                    <span className="text-xs font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {lang === 'en' ? 'Match Commentary' : 'Maç Anlatımı'}
+                    </span>
+                    {commentary.length > 0 && (
+                      <span
+                        className="font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0"
+                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                      >
+                        {commentary.length}
+                      </span>
+                    )}
+                  </div>
+                  {commentary.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('commentary')}
+                      className="text-[11px] font-extrabold text-red-600 dark:text-red-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      {lang === 'en' ? 'View All' : 'Tümünü Gör'}
+                    </button>
+                  )}
+                </div>
+
+                {commentary.length === 0 ? (
+                  <div className="px-3.5 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {match.state === 'pre'
+                      ? lang === 'en'
+                        ? 'Commentary will appear here once the match starts.'
+                        : 'Maç henüz başlamadı — canlı anlatım başladığında burada görünecek.'
+                      : lang === 'en'
+                        ? 'Live commentary feed is not available for this match yet.'
+                        : 'Bu karşılaşma için yazılı maç anlatımı henüz yayınlanmadı.'}
+                  </div>
+                ) : (
+                  <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                    {commentary.slice(0, 4).map((cm) => (
+                      <div
+                        key={cm.id}
+                        className="px-3.5 py-2 flex items-start gap-2.5 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                      >
+                        <span
+                          className="font-mono-tabular font-bold w-11 shrink-0 pt-0.5"
+                          style={{ color: 'var(--live-text)' }}
+                        >
+                          {cm.minute || '—'}
+                        </span>
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0 mt-1.5"
+                          style={{ backgroundColor: getCommentaryDotColor(cm.type) }}
+                          aria-hidden="true"
+                        />
+                        <span className="leading-relaxed flex-1 min-w-0 break-words" style={{ color: 'var(--text-primary)' }}>
+                          {cm.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Prominent 4 Hero Stats with Icons: Corners, Cards, Shots on Target, Shots */}
               {qs && match.sport === 'soccer' && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -1473,11 +1638,12 @@ export function MatchDetailModal({
                             {inj.player}
                           </div>
                           <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                            {inj.teamSide === 'home' ? match.home.shortName : match.away.shortName} · {inj.detail}
+                            {inj.teamSide === 'home' ? match.home.shortName : match.away.shortName} ·{' '}
+                            {lang === 'tr' ? translateInjuryTextTr(inj.detail) : inj.detail}
                           </div>
                         </div>
                         <span className="text-[10.5px] font-extrabold text-red-500 shrink-0">
-                          {inj.status}
+                          {lang === 'tr' ? translateInjuryTextTr(inj.status) : inj.status}
                         </span>
                       </div>
                     ))}
@@ -1518,7 +1684,7 @@ export function MatchDetailModal({
               )}
               {detail?.headline && (
                 <div className="p-3.5 rounded-lg border text-xs leading-relaxed" style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}>
-                  {detail.headline}
+                  {lang === 'tr' ? translateCommentaryTextTr(detail.headline) : detail.headline}
                 </div>
               )}
             </div>

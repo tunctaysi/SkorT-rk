@@ -4854,7 +4854,7 @@ async function createServer() {
 
   if (!isProd || !fs.existsSync(distPath)) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
