@@ -982,6 +982,60 @@ export function SmartCouponPanel({
               </span>
             </div>
 
+            {/* System Bet Summary (Sistem Oranları & Tahmini Kazanç) */}
+            {activeItems.length >= 3 && (
+              <div
+                className="rounded-xl border p-3 space-y-2"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div
+                  className="text-xs font-extrabold flex items-center justify-between"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span>Sistem Kupon Hesaplama (Sistem 2-3-4...)</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400">Kombinasyon</span>
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {(() => {
+                    const oddsList = activeItems.map((i) => i.odds);
+                    const getCombs = (arr: number[], k: number): number[][] => {
+                      if (k === 0) return [[]];
+                      if (arr.length === 0) return [];
+                      const [h, ...t] = arr;
+                      return [...getCombs(t, k - 1).map((c) => [h, ...c]), ...getCombs(t, k)];
+                    };
+                    const res = [];
+                    for (let k = 2; k < activeItems.length; k++) {
+                      const combos = getCombs(oddsList, k);
+                      const sum = combos.reduce((acc, combo) => acc + combo.reduce((p, o) => p * o, 1), 0);
+                      const est = sum * Math.max(0, stake);
+                      res.push(
+                        <div
+                          key={k}
+                          className="flex items-center justify-between text-xs py-1 border-b last:border-b-0"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
+                          <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            Sistem {k} ({combos.length} Kolon)
+                          </span>
+                          <span
+                            className="font-mono-tabular font-extrabold"
+                            style={{ color: activeMeta.accentColor }}
+                          >
+                            {sum.toFixed(2)} Oran · {est.toFixed(0)} TL
+                          </span>
+                        </div>
+                      );
+                    }
+                    return res;
+                  })()}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
