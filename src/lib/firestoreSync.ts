@@ -67,9 +67,14 @@ export async function ensureAndLoadCloudProfile(
     favoriteMatches: string[];
     favoriteLeagues: string[];
     prefs: UserPreferences;
+  },
+  profileOverrides?: {
+    username?: string;
+    displayName?: string;
+    favoriteColor?: string;
   }
 ): Promise<CloudUserProfileData | null> {
-  if (!fbUser.emailVerified || !fbUser.email) return null;
+  if (!fbUser.email) return null;
   const uid = fbUser.uid;
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
@@ -105,10 +110,12 @@ export async function ensureAndLoadCloudProfile(
     }
 
     const baseHandle = sanitizeUsername(
-      fbUser.displayName || fbUser.email.split('@')[0] || 'Taraftar'
+      profileOverrides?.username || fbUser.displayName || fbUser.email.split('@')[0] || 'Taraftar'
     );
-    const username = baseHandle.length >= 3 ? baseHandle : `GoleBak_${uid.slice(0, 5)}`;
-    const displayName = (fbUser.displayName || username).trim().slice(0, 60) || 'Taraftar';
+    const username = (baseHandle.length >= 3 ? baseHandle : `GoleBak_${uid.slice(0, 5)}`).slice(0, 24);
+    const displayName =
+      (profileOverrides?.displayName || fbUser.displayName || username).trim().slice(0, 60) || 'Taraftar';
+    const favoriteColor = safeHex(profileOverrides?.favoriteColor);
     const favMatches = clampStringList(defaults.favoriteMatches, 50);
     const favLeagues = clampStringList(defaults.favoriteLeagues, 30);
     const prefFields = sanitizePrefsPatch(defaults.prefs);
@@ -118,7 +125,7 @@ export async function ensureAndLoadCloudProfile(
       email: fbUser.email.slice(0, 254),
       username,
       displayName,
-      favoriteColor: '#DC2626',
+      favoriteColor,
       favoriteMatches: favMatches,
       favoriteLeagues: favLeagues,
       ...prefFields,
@@ -131,7 +138,7 @@ export async function ensureAndLoadCloudProfile(
       email: fbUser.email,
       username,
       displayName,
-      favoriteColor: '#DC2626',
+      favoriteColor,
       favoriteMatches: favMatches,
       favoriteLeagues: favLeagues,
       prefs: defaults.prefs,

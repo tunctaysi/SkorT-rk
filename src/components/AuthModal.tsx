@@ -4,18 +4,14 @@ import type { ArenaCoupon, ArenaUserStats, PublicUser, ThemeId, UserPreferences 
 import {
   loadFavoriteLeagues,
   loadFavorites,
-  loginLocalUser,
   logoutLocalUser,
-  quickSignInWithUsername,
-  registerLocalUser,
   sanitizeUsername,
   updateLocalUserProfile,
 } from '../utils/localAuth';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { ensureAndLoadCloudProfile, saveCloudProfileIdentity } from '../lib/firestoreSync';
 import { THEME_OPTIONS } from '../utils/formatters';
-import { db, getFirebaseAuthErrorMessage } from '../lib/firebase';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { getFirebaseAuthErrorMessage, resendVerificationEmail } from '../lib/firebase';
 
 interface AuthModalProps {
   user: PublicUser | null;
@@ -45,8 +41,15 @@ export function AuthModal({
   onAuthChange,
   onClose,
 }: AuthModalProps) {
-  const { firebaseUser, signInWithGoogle, signOutGoogle } = useFirebaseAuth();
-  const [mode, setMode] = useState<'quick' | 'login' | 'register'>('quick');
+  const {
+    firebaseUser,
+    signInWithGoogle,
+    registerWithEmail,
+    signInWithEmail,
+    resetPassword,
+    signOutGoogle,
+  } = useFirebaseAuth();
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState(user?.name ?? '');
   const [username, setUsername] = useState(user?.username ?? '');
   const [email, setEmail] = useState('');
@@ -194,44 +197,101 @@ export function AuthModal({
     setSuccessMsg(null);
     setBusy(true);
     try {
-      let activeUser: PublicUser | undefined;
-      if (mode === 'quick') {
-        const res = await quickSignInWithUsername({ username, favoriteColor });
-        if (res.error || !res.user) {
-          setError(res.error ?? 'Giriş yapılamadı.');
+      if (mode === 'register') {
+        const cleanUsername = sanitizeUsername(username);
+        if (cleanUsername.length < 3) {
+          setError('Kullanıcı adı en az 3 karakter olmalıdır.');
           return;
         }
-        activeUser = res.user;
-      } else if (mode === 'register') {
-        const res = await registerLocalUser({ name, username, email, password, favoriteColor });
-        if (res.error || !res.user) {
-          setError(res.error ?? 'Kayıt işlemi başarısız oldu.');
-          return;
+        const cleanDisplayName = name.trim() || cleanUsername;
+        const fbUser = await registerWithEmail(email, password, cleanDisplayName);
+        let cloud: Awaited<ReturnType<typeof ensureAndLoadCloudProfile>> = null;
+        try {
+          cloud = await ensureAndLoadCloudProfile(
+            fbUser,
+            {
+              favoriteMatches: loadFavorites(null),
+              favoriteLeagues: loadFavoriteLeagues(null),
+              prefs,
+            },
+            {
+              username: cleanUsername,
+              displayName: cleanDisplayName,
+              favoriteColor,
+            }
+          );
+        } catch {
+          // Account is created in Firebase Auth; profile sync will retry on next load
         }
-        activeUser = res.user;
+        onAuthChange({
+          id: fbUser.uid,
+          name: cloud?.displayName || cleanDisplayName,
+          username: cloud?.username || cleanUsername,
+          email: fbUser.email || email.trim().toLowerCase(),
+          favoriteColor: cloud?.favoriteColor || favoriteColor,
+          createdAt: new Date().toISOString(),
+        });
+        onClose();
       } else {
-        const res = await loginLocalUser({ email, password });
-        if (res.error || !res.user) {
-          setError(res.error ?? 'Giriş yapılamadı.');
-          return;
+        const fbUser = await signInWithEmail(email, password);
+        let cloud: Awaited<ReturnType<typeof ensureAndLoadCloudProfile>> = null;
+        try {
+          cloud = await ensureAndLoadCloudProfile(fbUser, {
+            favoriteMatches: loadFavorites(null),
+            favoriteLeagues: loadFavoriteLeagues(null),
+            prefs,
+          });
+        } catch {
+          // Cloud sync failed transiently; still let the authenticated user proceed
         }
-        activeUser = res.user;
-      }
-
-      if (activeUser) {
-        await setDoc(doc(db, 'users', activeUser.id), {
-          uid: activeUser.id,
-          email: activeUser.email,
-          username: activeUser.username,
-          displayName: activeUser.name,
-          favoriteColor: activeUser.favoriteColor,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }, { merge: true }).catch(() => {});
-
-        onAuthChange(activeUser);
+        const fallbackHandle =
+          sanitizeUsername(fbUser.displayName || fbUser.email?.split('@')[0] || 'Taraftar') ||
+          'Taraftar';
+        onAuthChange({
+          id: fbUser.uid,
+          name: cloud?.displayName || fbUser.displayName || fallbackHandle,
+          username: cloud?.username || fallbackHandle,
+          email: fbUser.email || email.trim().toLowerCase(),
+          favoriteColor: cloud?.favoriteColor || '#DC2626',
+          createdAt: new Date().toISOString(),
+        });
         onClose();
       }
+    } catch (err) {
+      setError(getFirebaseAuthErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    if (!email.trim()) {
+      setError('Şifre sıfırlama bağlantısı için önce e-posta adresinizi girin.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await resetPassword(email);
+      setSuccessMsg('Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.');
+    } catch (err) {
+      setError(getFirebaseAuthErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!firebaseUser) return;
+    setError(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      await resendVerificationEmail(firebaseUser);
+      setSuccessMsg('Doğrulama e-postası tekrar gönderildi.');
+    } catch (err) {
+      setError(getFirebaseAuthErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -471,6 +531,27 @@ export function AuthModal({
                 </div>
               </div>
 
+              {firebaseUser && firebaseUser.uid === user.id && !firebaseUser.emailVerified && (
+                <div
+                  className="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px]"
+                  style={{
+                    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                    borderColor: 'rgba(245, 158, 11, 0.4)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <span>E-posta adresiniz henüz doğrulanmadı.</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleResendVerification}
+                    className="font-extrabold text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    Tekrar Gönder
+                  </button>
+                </div>
+              )}
+
               {/* Arena & Coupon Profile Stats */}
               <div
                 className="rounded-xl border p-3.5 space-y-2.5"
@@ -692,12 +773,11 @@ export function AuthModal({
               </div>
 
               <div
-                className="grid grid-cols-3 p-1 rounded-lg"
+                className="grid grid-cols-2 p-1 rounded-lg"
                 style={{ backgroundColor: 'var(--bg-elevated)' }}
               >
                 {(
                   [
-                    { id: 'quick', label: 'Hızlı Giriş' },
                     { id: 'login', label: 'Giriş Yap' },
                     { id: 'register', label: 'Kayıt Ol' },
                   ] as const
@@ -708,6 +788,7 @@ export function AuthModal({
                     onClick={() => {
                       setMode(item.id);
                       setError(null);
+                      setSuccessMsg(null);
                     }}
                     className="py-2 text-xs font-bold rounded-md cursor-pointer transition-colors"
                     style={{
@@ -720,7 +801,7 @@ export function AuthModal({
                 ))}
               </div>
 
-              {(mode === 'quick' || mode === 'register') && (
+              {mode === 'register' && (
                 <div>
                   <label className="flex items-center gap-1 text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                     <AtSign className="w-3.5 h-3.5" />
@@ -765,50 +846,58 @@ export function AuthModal({
                 </div>
               )}
 
-              {(mode === 'login' || mode === 'register') && (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                      E-posta
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="ornek@posta.com"
-                      className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
-                      style={{
-                        backgroundColor: 'var(--bg-canvas)',
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
-                    />
-                  </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  E-posta
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="ornek@posta.com"
+                  className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                      Şifre
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="En az 6 karakter"
-                      className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
-                      style={{
-                        backgroundColor: 'var(--bg-canvas)',
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
-                    />
-                  </div>
-                </>
-              )}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Şifre
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handlePasswordReset}
+                      className="text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      Şifremi Unuttum
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="En az 6 karakter"
+                  className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
 
-              {(mode === 'quick' || mode === 'register') && (
+              {mode === 'register' && (
                 <div>
                   <label className="block text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
                     Takım Rengin
@@ -832,6 +921,11 @@ export function AuthModal({
               )}
 
               {error && <div className="text-xs font-semibold text-red-500">{error}</div>}
+              {successMsg && (
+                <div className="text-xs font-semibold" style={{ color: 'var(--success-text)' }}>
+                  {successMsg}
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -840,11 +934,9 @@ export function AuthModal({
               >
                 {busy
                   ? 'İşleniyor...'
-                  : mode === 'quick'
-                    ? 'Kullanıcı Adıyla Katıl'
-                    : mode === 'login'
-                      ? 'Giriş Yap'
-                      : 'Hesap Oluştur ve Devam Et'}
+                  : mode === 'login'
+                    ? 'Giriş Yap'
+                    : 'Hesap Oluştur ve Devam Et'}
               </button>
             </form>
           )}
@@ -858,7 +950,7 @@ export function AuthModal({
           >
             <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Google ile giriş yaptığınızda profiliniz, favorileriniz, ekran tercihleriniz ve kayıtlı kuponlarınız bulut hesabınızla otomatik eşitlenir.
+              Google veya E-posta/Şifre ile giriş yaptığınızda profiliniz, favorileriniz, ekran tercihleriniz ve kayıtlı kuponlarınız bulut hesabınızla otomatik eşitlenir.
             </span>
           </div>
         </div>

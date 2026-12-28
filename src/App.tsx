@@ -337,9 +337,9 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Hydrate Google-authenticated user profile, favorites, and preferences from Firestore once per sign-in
+  // Hydrate Firebase-authenticated user profile, favorites, and preferences from Firestore once per sign-in
   useEffect(() => {
-    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) {
+    if (!authReady || !firebaseUser) {
       if (!firebaseUser) syncedUidRef.current = null;
       return;
     }
@@ -393,7 +393,7 @@ export default function App() {
       setPrefs((prev) => {
         const next = { ...prev, ...patch };
         savePreferences(next);
-        if (firebaseUser && firebaseUser.emailVerified) {
+        if (firebaseUser) {
           if (prefsSaveTimerRef.current !== null) {
             window.clearTimeout(prefsSaveTimerRef.current);
           }
@@ -633,7 +633,7 @@ export default function App() {
           ? prev.filter((id) => id !== matchId)
           : [...prev, matchId];
         saveFavorites(user?.id ?? null, next);
-        if (firebaseUser && firebaseUser.emailVerified) {
+        if (firebaseUser) {
           saveCloudFavorites(firebaseUser.uid, next, favoriteLeagues).catch(() => {});
         }
         return next;
@@ -649,7 +649,7 @@ export default function App() {
           ? prev.filter((k) => k !== leagueKey)
           : [...prev, leagueKey];
         saveFavoriteLeagues(user?.id ?? null, next);
-        if (firebaseUser && firebaseUser.emailVerified) {
+        if (firebaseUser) {
           saveCloudFavorites(firebaseUser.uid, favoritesRef.current, next).catch(() => {});
         }
         return next;

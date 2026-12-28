@@ -291,7 +291,7 @@ export function SmartCouponPanel({
     const next = [newCoupon, ...savedCoupons].slice(0, 15);
     setSavedCoupons(next);
     saveCouponList(next);
-    if (firebaseUser && firebaseUser.emailVerified) {
+    if (firebaseUser) {
       saveCloudCoupon(firebaseUser.uid, {
         id: newCoupon.id,
         dateStr: newCoupon.dateStr,
@@ -311,7 +311,7 @@ export function SmartCouponPanel({
     const next = savedCoupons.filter((c) => c.id !== id);
     setSavedCoupons(next);
     saveCouponList(next);
-    if (firebaseUser && firebaseUser.emailVerified) {
+    if (firebaseUser) {
       deleteCloudCoupon(firebaseUser.uid, id).catch(() => {});
     }
   };
