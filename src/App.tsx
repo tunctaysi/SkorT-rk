@@ -877,7 +877,7 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen flex flex-col"
+      className="min-h-[100dvh] w-full max-w-full overflow-x-clip flex flex-col"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
@@ -1036,7 +1036,7 @@ export default function App() {
           </div>
         )}
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-6 py-3 sm:py-4 pb-24 md:pb-8">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-6 py-3 sm:py-4 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-8 min-w-0">
 
         {activeTab === 'about' ? (
           <AboutPanel
@@ -1898,7 +1898,7 @@ export default function App() {
 
       {/* Native-style Sticky Mobile Bottom Navigation Bar */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md pb-safe pl-safe pr-safe select-none"
         style={{
           backgroundColor: 'color-mix(in srgb, var(--bg-surface) 95%, transparent)',
           borderColor: 'var(--border-hairline)',

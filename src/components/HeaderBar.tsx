@@ -19,7 +19,7 @@ import {
   ThumbsUp,
   FolderTree,
   ChevronDown,
-  Download,
+  Pin,
 } from 'lucide-react';
 import { SkorTurkEmblem } from './SkorTurkEmblem';
 
@@ -98,51 +98,41 @@ export function HeaderBar({
 
   return (
     <header
-      className="sticky top-0 z-30 border-b backdrop-blur-md"
+      className="sticky top-0 z-30 border-b backdrop-blur-md pt-header-safe pl-safe pr-safe select-none"
       style={{
-        backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
         borderColor: 'var(--border-hairline)',
       }}
     >
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-6 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+      <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-6 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
           <button
             type="button"
             onClick={() => window.location.reload()}
             title="Sayfayı yenile"
             aria-label="GoleBak - Sayfayı yenile"
-            className="inline-flex items-center gap-2 font-display text-2xl font-extrabold tracking-tight whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded"
+            className="inline-flex items-center gap-1.5 sm:gap-2 font-display text-[21px] sm:text-2xl font-extrabold tracking-tight whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded"
             style={{ color: 'var(--text-primary)' }}
           >
             {isCouponActive ? (
               <span>
-                Gole<span className="text-red-600 dark:text-red-500">Bak</span> <span className="text-[#84CC16]">İddia</span>
+                Gole<span className="text-red-600 dark:text-red-500">Bak</span>{' '}
+                <span className="text-[#84CC16] text-base sm:text-2xl">İddia</span>
               </span>
             ) : (
               <span>
                 Gole<span className="text-red-600 dark:text-red-500">Bak</span>
               </span>
             )}
-            <SkorTurkEmblem className="w-10 h-6 shrink-0" />
+            <SkorTurkEmblem className="w-7 h-[18px] sm:w-10 sm:h-6 shrink-0" />
           </button>
-
-          {liveCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onSelectTab('live')}
-              className="md:hidden inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-mono-tabular font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-live-pulse" aria-hidden="true" />
-              <span>{liveCount} {t.navLive}</span>
-            </button>
-          )}
         </div>
 
         <nav
           className="hidden md:flex items-center gap-3 lg:gap-4 text-[12.5px] font-semibold"
           aria-label="Ana menü"
         >
-          {/* Futbol Merkezi Folder Dropdown */}
+          {/* Kokpit Folder Dropdown */}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
@@ -155,7 +145,7 @@ export function HeaderBar({
               }}
             >
               <FolderTree className="w-4 h-4 shrink-0 text-amber-500" aria-hidden="true" />
-              <span>{lang === 'en' ? 'Football Center' : 'Futbol Merkezi'}</span>
+              <span>{lang === 'en' ? 'Cockpit' : 'Kokpit'}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${dropdownOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
 
@@ -268,16 +258,16 @@ export function HeaderBar({
             <button
               type="button"
               onClick={onInstallPwa}
-              title={lang === 'en' ? 'Add to Home Screen' : 'Ana Ekrana İndir (Uygulama)'}
-              aria-label={lang === 'en' ? 'Add to Home Screen' : 'Ana Ekrana İndir'}
-              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-9 sm:h-9 md:w-auto md:h-auto md:px-2.5 md:py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors shrink-0"
+              title={lang === 'en' ? 'Pin to Home Screen' : 'Ana Ekrana Sabitle / İndir'}
+              aria-label={lang === 'en' ? 'Pin to Home Screen' : 'Ana Ekrana İndir'}
+              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-9 sm:h-9 md:w-auto md:h-9 md:px-2.5 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors shrink-0"
               style={{
                 backgroundColor: 'rgba(132, 204, 22, 0.14)',
-                borderColor: 'rgba(132, 204, 22, 0.5)',
+                borderColor: 'rgba(132, 204, 22, 0.55)',
                 color: '#84CC16',
               }}
             >
-              <Download className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" aria-hidden="true" />
+              <Pin className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden md:inline">{lang === 'en' ? 'Install App' : 'Ana Ekrana İndir'}</span>
             </button>
           )}
@@ -287,7 +277,7 @@ export function HeaderBar({
             onClick={onOpenSettings}
             title="Ayarlar"
             aria-label="Ayarlar"
-            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border cursor-pointer transition-colors"
+            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border cursor-pointer transition-colors shrink-0"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               borderColor: 'var(--border-hairline)',
@@ -300,7 +290,7 @@ export function HeaderBar({
           <button
             type="button"
             onClick={onOpenAuth}
-            className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg text-[11.5px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
             style={
               user
                 ? {
@@ -330,12 +320,12 @@ export function HeaderBar({
                     aria-hidden="true"
                   />
                 )}
-                <span className="max-w-[82px] sm:max-w-[110px] truncate">{user.username || user.name}</span>
+                <span className="max-w-[68px] sm:max-w-[110px] truncate">{user.username || user.name}</span>
                 {user.isPremium && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />}
               </>
             ) : (
               <>
-                <User className="w-3.5 h-3.5" aria-hidden="true" />
+                <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{t.login}</span>
               </>
             )}
