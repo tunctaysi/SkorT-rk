@@ -13,6 +13,7 @@ import {
   Languages,
   Sun,
   Ticket,
+  Download,
 } from 'lucide-react';
 import type { FontFamilyId, OddsCountryCode, ThemeId, UserPreferences } from '../types/match';
 import { FONT_OPTIONS, ODDS_COUNTRY_OPTIONS, THEME_OPTIONS } from '../utils/formatters';
@@ -21,6 +22,8 @@ import type { NotificationSupportStatus } from '../utils/notifications';
 interface SettingsModalProps {
   prefs: UserPreferences;
   notifStatus: NotificationSupportStatus;
+  isPwaInstalled?: boolean;
+  onInstallPwa?: () => void;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onRequestNotifications: () => void;
   onClose: () => void;
@@ -29,6 +32,8 @@ interface SettingsModalProps {
 export function SettingsModal({
   prefs,
   notifStatus,
+  isPwaInstalled = false,
+  onInstallPwa,
   onUpdatePrefs,
   onRequestNotifications,
   onClose,
@@ -397,6 +402,34 @@ export function SettingsModal({
                 {notifStatus === 'granted' ? 'Açık' : notifStatus === 'denied' ? 'Engelli' : 'İzin Ver'}
               </span>
             </button>
+
+            {!isPwaInstalled && onInstallPwa && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onInstallPwa();
+                }}
+                className="w-full flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'rgba(132, 204, 22, 0.1)',
+                  borderColor: 'rgba(132, 204, 22, 0.45)',
+                }}
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-left" style={{ color: 'var(--text-primary)' }}>
+                  <Download className="w-4 h-4 text-[#84CC16] shrink-0" aria-hidden="true" />
+                  <div>
+                    <div>Ana Ekrana İndir (iOS / Android)</div>
+                    <div className="text-[10.5px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                      Telefonuna uygulama kısayolu ekle, tam ekran kullan.
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold shrink-0 text-[#84CC16]">
+                  Ekle
+                </span>
+              </button>
+            )}
           </div>
         </div>
 

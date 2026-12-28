@@ -55,7 +55,10 @@ import {
 } from './utils/localAuth';
 import { playDangerAlertSound, playGoalScoredSound } from './utils/sound';
 import { useThemeSync } from './hooks/useTheme';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import { HeaderBar, type NavTab } from './components/HeaderBar';
+import { PWAInstallModal } from './components/PWAInstallModal';
+import { PWAOfflineBanner } from './components/PWAOfflineBanner';
 import { LeagueSidebar } from './components/LeagueSidebar';
 import { MatchRow } from './components/MatchRow';
 import { MatchDetailModal } from './components/MatchDetailModal';
@@ -231,32 +234,43 @@ export default function App() {
     getNotificationStatus()
   );
   const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [pwaModalOpen, setPwaModalOpen] = useState<boolean>(false);
+  const [pwaBannerDismissed, setPwaBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('golebak_pwa_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const pwa = usePWAInstall();
 
-  useEffect(() => {
-    const handler = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+  const handleDismissPwaBanner = useCallback(() => {
+    setPwaBannerDismissed(true);
+    try {
+      sessionStorage.setItem('golebak_pwa_banner_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
-  const handleInstallPwa = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setDeferredPrompt(null);
+  const handleInstallPwa = useCallback(async () => {
+    if (pwa.isInstallable) {
+      const result = await pwa.install();
+      if (result === 'accepted') {
+        setPwaModalOpen(false);
+        return;
       }
-    } else {
-      window.alert(
-        lang === 'en'
-          ? 'To install GoleBak on your home screen, tap your browser menu (...) and select "Add to Home Screen" or "Install App".'
-          : 'GoleBak uygulamasını ana ekranınıza eklemek için tarayıcı menüsünden (...) "Ana Ekrana Ekle" veya "Uygulamayı Yükle" seçeneğini kullanabilirsiniz.'
-      );
+      if (result === 'dismissed') return;
     }
-  };
+    setPwaModalOpen(true);
+  }, [pwa]);
+
+  const handleTriggerNativeInstall = useCallback(async () => {
+    const result = await pwa.install();
+    if (result === 'accepted') {
+      setPwaModalOpen(false);
+    }
+  }, [pwa]);
 
   const handleRequestNotifications = useCallback(async () => {
     const next = await requestNotificationPermission();
@@ -882,7 +896,60 @@ export default function App() {
         onOpenSettings={() => setSettingsModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onInstallPwa={handleInstallPwa}
+        isPwaInstalled={pwa.isInstalled}
       />
+
+      {/* Mobile Add to Home Screen Banner (hidden when already installed) */}
+      {!pwa.isInstalled && !pwaBannerDismissed && (
+        <div
+          className="md:hidden border-b"
+          style={{
+            background: 'linear-gradient(90deg, rgba(15,23,42,0.96), rgba(30,27,36,0.96))',
+            borderColor: 'rgba(220,38,38,0.35)',
+          }}
+        >
+          <div className="px-3 py-2 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/pwa-192x192.png"
+                alt="GoleBak"
+                className="w-8 h-8 rounded-lg border border-white/15 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-extrabold text-white truncate">
+                  {lang === 'en' ? 'Get the GoleBak App' : 'GoleBak’ı Ana Ekrana Ekle'}
+                </div>
+                <div className="text-[10px] text-slate-300 truncate">
+                  {pwa.isIOS
+                    ? lang === 'en'
+                      ? 'iPhone / iPad shortcut · Fullscreen'
+                      : 'iPhone / iPad kısayolu · Uygulama gibi açılır'
+                    : lang === 'en'
+                      ? 'Android shortcut · Instant launch'
+                      : 'Android kısayolu · Tam ekran, hızlı açılış'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleInstallPwa}
+                className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'en' ? 'Install' : 'Ekle'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDismissPwaBanner}
+                className="p-1 rounded-md text-slate-400 hover:text-white cursor-pointer"
+                aria-label={lang === 'en' ? 'Dismiss' : 'Kapat'}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PC & Mobile Notification Permission Prompt */}
       {!notifBannerDismissed &&
@@ -1954,11 +2021,28 @@ export default function App() {
         <SettingsModal
           prefs={prefs}
           notifStatus={notifStatus}
+          isPwaInstalled={pwa.isInstalled}
+          onInstallPwa={handleInstallPwa}
           onUpdatePrefs={updatePrefs}
           onRequestNotifications={handleRequestNotifications}
           onClose={() => setSettingsModalOpen(false)}
         />
       )}
+
+      {pwaModalOpen && !pwa.isInstalled && (
+        <PWAInstallModal
+          lang={lang}
+          isInstallable={pwa.isInstallable}
+          isIOS={pwa.isIOS}
+          isAndroid={pwa.isAndroid}
+          isIOSChrome={pwa.isIOSChrome}
+          isInAppBrowser={pwa.isInAppBrowser}
+          onTriggerNativeInstall={handleTriggerNativeInstall}
+          onClose={() => setPwaModalOpen(false)}
+        />
+      )}
+
+      <PWAOfflineBanner lang={lang} />
 
       {selectedTeam && (
         <TeamDetailModal

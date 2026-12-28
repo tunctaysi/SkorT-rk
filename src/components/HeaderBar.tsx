@@ -49,6 +49,7 @@ interface HeaderBarProps {
   onOpenSettings: () => void;
   onOpenAuth: () => void;
   onInstallPwa?: () => void;
+  isPwaInstalled?: boolean;
 }
 
 export function HeaderBar({
@@ -64,6 +65,7 @@ export function HeaderBar({
   onOpenSettings,
   onOpenAuth,
   onInstallPwa,
+  isPwaInstalled = false,
 }: HeaderBarProps) {
   const t = UI_TEXT[lang];
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -262,20 +264,23 @@ export function HeaderBar({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onInstallPwa}
-            title="Ana Ekrana İndir (PWA)"
-            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors"
-            style={{
-              backgroundColor: 'rgba(132, 204, 22, 0.12)',
-              borderColor: 'rgba(132, 204, 22, 0.45)',
-              color: '#84CC16',
-            }}
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Ana Ekrana İndir</span>
-          </button>
+          {!isPwaInstalled && onInstallPwa && (
+            <button
+              type="button"
+              onClick={onInstallPwa}
+              title={lang === 'en' ? 'Add to Home Screen' : 'Ana Ekrana İndir (Uygulama)'}
+              aria-label={lang === 'en' ? 'Add to Home Screen' : 'Ana Ekrana İndir'}
+              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-9 sm:h-9 md:w-auto md:h-auto md:px-2.5 md:py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors shrink-0"
+              style={{
+                backgroundColor: 'rgba(132, 204, 22, 0.14)',
+                borderColor: 'rgba(132, 204, 22, 0.5)',
+                color: '#84CC16',
+              }}
+            >
+              <Download className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline">{lang === 'en' ? 'Install App' : 'Ana Ekrana İndir'}</span>
+            </button>
+          )}
 
           <button
             type="button"
