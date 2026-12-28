@@ -316,13 +316,194 @@ function translateStatusText(raw: string, state: 'pre' | 'in' | 'post'): string 
   return raw;
 }
 
-function extractTeamLogo(teamObj: Record<string, unknown>, sport: SportKey): string | undefined {
+function translateLeagueName(raw: string, slug: string): string {
+  const s = slug.toLowerCase();
+  for (const sp of Object.keys(LEAGUES) as SportKey[]) {
+    const found = LEAGUE_LOOKUP.get(`${sp}:${s}`);
+    if (found) return found.name;
+  }
+  const low = raw.toLowerCase();
+  if (low.includes('english premier')) return 'Premier League';
+  if (low.includes('turkish super')) return 'Süper Lig';
+  if (low.includes('spanish laliga') || low.includes('la liga')) return 'LaLiga';
+  if (low.includes('italian serie a')) return 'Serie A';
+  if (low.includes('german bundesliga')) return 'Bundesliga';
+  if (low.includes('french ligue 1')) return 'Ligue 1';
+  if (low.includes('dutch eredivisie')) return 'Eredivisie';
+  if (low.includes('portuguese')) return 'Primeira Liga';
+  if (low.includes('champions league')) return 'Şampiyonlar Ligi';
+  if (low.includes('europa league')) return 'Avrupa Ligi';
+  if (low.includes('conference league')) return 'Konferans Ligi';
+  return raw || slug.toUpperCase();
+}
+
+function translateStandingNote(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.toLowerCase();
+  if (s.includes('champions league') && s.includes('qual')) return 'Şampiyonlar Ligi Elemeleri';
+  if (s.includes('champions league')) return 'Şampiyonlar Ligi';
+  if (s.includes('europa league') && s.includes('qual')) return 'Avrupa Ligi Elemeleri';
+  if (s.includes('europa league')) return 'Avrupa Ligi';
+  if (s.includes('conference league') && s.includes('qual')) return 'Konferans Ligi Elemeleri';
+  if (s.includes('conference league')) return 'Konferans Ligi';
+  if (s.includes('relegation') && s.includes('playoff')) return 'Küme Düşme Play-Off';
+  if (s.includes('relegation')) return 'Küme Düşme';
+  if (s.includes('promotion') && s.includes('playoff')) return 'Yükselme Play-Off';
+  if (s.includes('promotion')) return 'Üst Lige Yükselme';
+  if (s.includes('playoff') || s.includes('play-off')) return 'Play-Off';
+  return undefined;
+}
+
+function translatePositionLong(p: string): string {
+  const low = p.toLowerCase();
+  if (low.includes('goalkeeper') || low === 'gk' || low === 'g') return 'Kaleci';
+  if (low.includes('defender') || low === 'df' || low === 'd') return 'Defans';
+  if (low.includes('midfield') || low === 'mf' || low === 'm') return 'Orta Saha';
+  if (low.includes('forward') || low.includes('striker') || low === 'fw' || low === 'f') return 'Forvet';
+  if (low.includes('guard')) return 'Guard';
+  if (low.includes('center')) return 'Pivot';
+  return p || 'Oyuncu';
+}
+
+function translatePositionShort(raw: string): string {
+  const low = raw.toLowerCase();
+  if (low.includes('goalkeeper') || low.includes('goalie') || low === 'g' || low === 'gk') return 'KL';
+  if (low.includes('defender') || low === 'd' || low.includes('back') || low.includes('cb') || low.includes('lb') || low.includes('rb')) return 'DF';
+  if (low.includes('midfield') || low === 'm' || low.includes('cm') || low.includes('dm') || low.includes('am')) return 'OS';
+  if (low.includes('forward') || low.includes('striker') || low.includes('winger') || low === 'f' || low === 'st' || low === 'lw' || low === 'rw') return 'FV';
+  if (low.includes('guard')) return 'GRD';
+  if (low.includes('center')) return 'PVT';
+  return raw ? raw.slice(0, 3).toUpperCase() : '-';
+}
+
+const STAT_LABELS_TR: Record<string, string> = {
+  possessionPct: 'Topla Oynama (%)',
+  totalShots: 'Toplam Şut',
+  shotsOnTarget: 'İsabetli Şut',
+  wonCorners: 'Korner',
+  foulsCommitted: 'Faul',
+  yellowCards: 'Sarı Kart',
+  redCards: 'Kırmızı Kart',
+  offsides: 'Ofsayt',
+  saves: 'Kurtarış',
+  totalPasses: 'Toplam Pas',
+  accuratePasses: 'İsabetli Pas',
+  passPct: 'Pas İsabeti (%)',
+  tackles: 'Top Çalma',
+  interceptions: 'Pas Arası',
+  clearances: 'Uzaklaştırma',
+  shots: 'Şut',
+  rebounds: 'Ribaund',
+  assists: 'Asist',
+  turnovers: 'Top Kaybı',
+  steals: 'Top Çalma',
+  blocks: 'Blok',
+};
+
+const FOOTBALL_NEWS_ARTICLES = [
+  {
+    id: 'news-saot-2026',
+    title: 'Yarı Otomatik Ofsayt ve Yapay Zeka Destekli VAR Dönemi Hızlanıyor',
+    summary:
+      "Avrupa'nın önde gelen liglerinde kameralar ve top içi sensörlerle çalışan yeni nesil yarı otomatik ofsayt sistemi, karar sürelerini ortalama 30 saniyenin altına indirerek maç temposunu koruyor.",
+    category: 'Teknoloji',
+    dateLabel: '22 Ara 2026',
+    source: 'GoleBak Haber Merkezi',
+    imageKey: 'var_tech',
+    highlights: [
+      'Saniyede 500 veri noktası işleyen top içi hareket sensörleri yaygınlaşıyor',
+      '3 boyutlu ofsayt animasyonları stat ekranlarına ve canlı yayınlara anında düşüyor',
+      'Kale çizgisi teknolojisi ile hakem iletişimi tek merkezde birleşiyor',
+    ],
+  },
+  {
+    id: 'news-uefa-league-phase',
+    title: 'Şampiyonlar Ligi ve Avrupa Kupalarında Yeni Lig Formatı Değerlendirmesi',
+    summary:
+      '36 takımlı tek lig aşamasıyla oynanan Avrupa geceleri, son haftaya kadar süren ilk 8 ve play-off heyecanıyla izlenme ve gol ortalamalarında tarihi seviyelere ulaştı.',
+    category: 'Avrupa',
+    dateLabel: '21 Ara 2026',
+    source: 'GoleBak Avrupa Masası',
+    imageKey: 'champions_night',
+    highlights: [
+      'Büyük kulüpler lig aşamasında birbirleriyle daha sık karşılaşıyor',
+      'Son maç haftasında eş zamanlı oynanan karşılaşmalar sıralamayı saniye saniye değiştiriyor',
+      "Avrupa Ligi ve Konferans Ligi'nde de aynı dinamik yapı rekabeti artırdı",
+    ],
+  },
+  {
+    id: 'news-winter-transfer-2026',
+    title: "Kış Transfer Dönemi Öncesi Avrupa ve Süper Lig'de Veri Odaklı Scout Hamleleri",
+    summary:
+      'Kulüpler artık yalnızca gol sayısına değil; xG, pres şiddeti, koşu mesafesi ve sakatlık geçmişi metriklerine göre kiralama ve bonservis stratejileri oluşturuyor.',
+    category: 'Transfer',
+    dateLabel: '20 Ara 2026',
+    source: 'GoleBak Transfer Analiz',
+    imageKey: 'transfer_stadium',
+    highlights: [
+      '23 yaş altı yüksek potansiyelli orta saha ve bek transferlerine ilgi zirvede',
+      'Satın alma opsiyonlu kiralama modelleri finansal sürdürülebilirlikte öne çıkıyor',
+      'Süper Lig kulüpleri kış penceresinde savunma hattı ve kanat takviyesine odaklanıyor',
+    ],
+  },
+  {
+    id: 'news-rules-2026',
+    title: 'IFAB Oyun Kurallarında Top Oyunda Kalma Süresini Artıran Yeni Uygulamalar',
+    summary:
+      'Kaleci geri sayımı, sakatlık sonrası hızlı kenara alma ve yalnızca kaptanların hakemle konuşabilmesi uygulamaları maçların aktif oyun süresini yukarı çekti.',
+    category: 'Kurallar',
+    dateLabel: '19 Ara 2026',
+    source: 'GoleBak Editör Masası',
+    imageKey: 'var_tech',
+    highlights: [
+      'Kalecinin topu elinde tutma sınırını aşması durumunda korner yaptırımı test ediliyor',
+      'Uzatma dakikaları maç içi duraklamalara göre hassas şekilde hesaplanıyor',
+      'Kaptan dışında hakemin etrafını saran oyunculara sarı kart standardı sürüyor',
+    ],
+  },
+  {
+    id: 'news-tactics-2026',
+    title: 'Modern Futbolda Hibrit Dizilişler ve Çok Yönlü Oyuncuların Yükselişi',
+    summary:
+      'Teknik direktörler topa sahipken 3-2-5, savunmada ise 4-4-2 bloklarına dönen esnek yapılarla geçiş oyunlarını ve ön alan baskısını dengeliyor.',
+    category: 'Taktik',
+    dateLabel: '18 Ara 2026',
+    source: 'GoleBak Taktik Laboratuvarı',
+    imageKey: 'champions_night',
+    highlights: [
+      'Merkezden içeri kat eden ters ayaklı bekler pas istasyonu sayısını artırıyor',
+      'Duran top antrenörleri maçların kritik kırılma anlarında belirleyici oluyor',
+      'Rotasyon derinliği yoğun fikstürde sakatlık riskini azaltan en önemli unsur haline geldi',
+    ],
+  },
+  {
+    id: 'news-superlig-2026',
+    title: "Süper Lig'de Yoğun Fikstür Öncesi Genç Yeteneklere Daha Fazla Süre",
+    summary:
+      'Hem lig yarışı hem de Avrupa kupaları temposunda mücadele eden temsilcilerde, altyapıdan çıkan futbolcular kritik dakikalarda sorumluluk almaya başladı.',
+    category: 'Süper Lig',
+    dateLabel: '17 Ara 2026',
+    source: 'GoleBak Türkiye Masası',
+    imageKey: 'transfer_stadium',
+    highlights: [
+      'Genç oyuncuların ortalama süreleri geçen sezona kıyasla belirgin şekilde yükseldi',
+      'Fiziksel yük takibi ve GPS yelek verileri ilk 11 tercihlerini doğrudan etkiliyor',
+      'Devre arası kampında taktik uyum ve duran top organizasyonları öne çıkacak',
+    ],
+  },
+];
+
+function extractTeamLogo(
+  teamObj: Record<string, unknown>,
+  sport: SportKey,
+  fallbackId?: string
+): string | undefined {
   const direct = typeof teamObj.logo === 'string' ? teamObj.logo : '';
   if (direct.startsWith('http')) return direct.replace(/^http:\/\//i, 'https://');
   const logos = Array.isArray(teamObj.logos) ? (teamObj.logos as Record<string, unknown>[]) : [];
   const href = typeof logos[0]?.href === 'string' ? logos[0].href : '';
   if (href.startsWith('http')) return href.replace(/^http:\/\//i, 'https://');
-  const id = String(teamObj.id ?? '').trim();
+  const id = String(teamObj.id ?? fallbackId ?? '').trim();
   if (/^[a-z0-9_-]{1,12}$/i.test(id)) {
     return `https://a.espncdn.com/i/teamlogos/${sport}/500/${id}.png`;
   }
@@ -919,6 +1100,12 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
+    if (route === 'news') {
+      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+      res.status(200).json({ articles: FOOTBALL_NEWS_ARTICLES });
+      return;
+    }
+
     if (route === 'teams-search') {
       const q = getQueryParam(req, 'q').trim();
       if (q.length < 2 || q.length > 60) {
@@ -934,14 +1121,19 @@ export default async function handler(req: any, res: any) {
         const sportRaw = String(it.sport ?? 'soccer').toLowerCase();
         const sport: SportKey = VALID_SPORTS.has(sportRaw) ? (sportRaw as SportKey) : 'soccer';
         const name = String(it.displayName ?? it.name ?? 'Takım');
+        const leagueSlug = String(it.league ?? '');
+        const leagueRels = Array.isArray(it.leagueRelationships)
+          ? (it.leagueRelationships as Record<string, unknown>[])
+          : [];
+        const rawLeagueName = String(leagueRels[0]?.displayName ?? leagueSlug);
         return {
           id: String(it.id ?? ''),
           name,
           shortName: String(it.shortDisplayName ?? name),
           abbreviation: String(it.abbreviation ?? name.slice(0, 3)).toUpperCase(),
           sport,
-          league: String(it.league ?? ''),
-          leagueName: String(it.league ?? ''),
+          league: leagueSlug,
+          leagueName: translateLeagueName(rawLeagueName, leagueSlug),
           primaryColor: sanitizeHex(it.color, '#1E293B'),
           secondaryColor: sanitizeHex(it.alternateColor, '#F8FAFC'),
           logo: extractTeamLogo(it, sport),
@@ -949,6 +1141,320 @@ export default async function handler(req: any, res: any) {
       });
       res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
       res.status(200).json({ teams });
+      return;
+    }
+
+    if (route === 'team-schedule') {
+      const sportRaw = getQueryParam(req, 'sport').toLowerCase() || 'soccer';
+      const league = getQueryParam(req, 'league').toLowerCase();
+      const teamId = getQueryParam(req, 'teamId').replace(/[^a-zA-Z0-9._-]/g, '');
+      if (
+        !VALID_SPORTS.has(sportRaw) ||
+        !/^[a-z0-9._-]{2,45}$/i.test(league) ||
+        league.includes('..') ||
+        !/^[0-9a-z_-]{1,24}$/i.test(teamId)
+      ) {
+        res.status(400).json({ error: 'Geçersiz takım parametresi.' });
+        return;
+      }
+      const sport = sportRaw as SportKey;
+      const scheduleUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule`;
+      const fixturesUrl = `${scheduleUrl}?fixture=true`;
+      const rosterUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/roster`;
+      const standingsUrl = `https://site.api.espn.com/apis/v2/sports/${sport}/${league}/standings`;
+      const newsUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/news?team=${encodeURIComponent(teamId)}&limit=8`;
+
+      const [scheduleRes, fixturesRes, rosterRes, standingsRes, newsRes] = await Promise.allSettled([
+        fetchJson(scheduleUrl, 8500),
+        fetchJson(fixturesUrl, 8500),
+        fetchJson(rosterUrl, 6500),
+        fetchJson(standingsUrl, 7000),
+        fetchJson(newsUrl, 6000),
+      ]);
+
+      if (scheduleRes.status !== 'fulfilled' && fixturesRes.status !== 'fulfilled') {
+        res.status(502).json({ error: 'Takım bilgileri şu anda alınamadı.' });
+        return;
+      }
+
+      const json = scheduleRes.status === 'fulfilled' ? scheduleRes.value : (fixturesRes as PromiseFulfilledResult<Record<string, unknown>>).value;
+      const teamObj = (json.team ?? {}) as Record<string, unknown>;
+      const tName = String(teamObj.displayName ?? teamObj.name ?? 'Takım');
+      const primaryColor = sanitizeHex(teamObj.color, '#1E293B');
+      let secondaryColor = sanitizeHex(teamObj.alternateColor, '#F8FAFC');
+      if (secondaryColor.toLowerCase() === primaryColor.toLowerCase()) secondaryColor = '#F8FAFC';
+      const leagueCfg = LEAGUE_LOOKUP.get(`${sport}:${league}`);
+      const leagueName =
+        leagueCfg?.name ??
+        translateLeagueName(String(((json.season ?? {}) as Record<string, unknown>).displayName ?? league), league);
+
+      const seenEventIds = new Set<string>();
+      const eventsRaw: Record<string, unknown>[] = [];
+      for (const sourceEvents of [
+        scheduleRes.status === 'fulfilled' && Array.isArray(scheduleRes.value.events)
+          ? (scheduleRes.value.events as Record<string, unknown>[])
+          : [],
+        fixturesRes.status === 'fulfilled' && Array.isArray(fixturesRes.value.events)
+          ? (fixturesRes.value.events as Record<string, unknown>[])
+          : [],
+      ]) {
+        for (const ev of sourceEvents) {
+          const evId = String(ev.id ?? '');
+          if (evId && seenEventIds.has(evId)) continue;
+          if (evId) seenEventIds.add(evId);
+          eventsRaw.push(ev);
+        }
+      }
+      const previousMatches: Array<Record<string, unknown>> = [];
+      const upcomingMatches: Array<Record<string, unknown>> = [];
+
+      const parseScoreVal = (val: unknown): string | null => {
+        if (val === undefined || val === null) return null;
+        if (typeof val === 'object') {
+          const obj = val as Record<string, unknown>;
+          const s = obj.displayValue ?? obj.value;
+          return s !== undefined && s !== null ? String(s) : null;
+        }
+        return String(val);
+      };
+
+      for (const ev of eventsRaw) {
+        const comps = Array.isArray(ev.competitions) ? (ev.competitions as Record<string, unknown>[]) : [];
+        const comp = comps[0] ?? {};
+        const competitors = Array.isArray(comp.competitors) ? (comp.competitors as Record<string, unknown>[]) : [];
+        const home = competitors.find((c) => c.homeAway === 'home') ?? competitors[0];
+        const away = competitors.find((c) => c.homeAway === 'away') ?? competitors[1];
+        if (!home || !away) continue;
+        const homeTeam = (home.team ?? {}) as Record<string, unknown>;
+        const awayTeam = (away.team ?? {}) as Record<string, unknown>;
+        const hName = String(homeTeam.displayName ?? homeTeam.name ?? 'Ev Sahibi');
+        const aName = String(awayTeam.displayName ?? awayTeam.name ?? 'Deplasman');
+        const statusObj = (comp.status ?? {}) as Record<string, unknown>;
+        const statusType = (statusObj.type ?? {}) as Record<string, unknown>;
+        const stateRaw = String(statusType.state ?? 'pre');
+        const state: 'pre' | 'in' | 'post' = stateRaw === 'in' || stateRaw === 'post' ? stateRaw : 'pre';
+        const hScore = parseScoreVal(home.score);
+        const aScore = parseScoreVal(away.score);
+        const isHome = String(homeTeam.id ?? '') === teamId;
+        let result: 'W' | 'D' | 'L' | undefined;
+        if (state === 'post' && hScore !== null && aScore !== null) {
+          const hn = parseFloat(hScore);
+          const an = parseFloat(aScore);
+          if (Number.isFinite(hn) && Number.isFinite(an)) {
+            if (hn === an) result = 'D';
+            else if ((isHome && hn > an) || (!isHome && an > hn)) result = 'W';
+            else result = 'L';
+          }
+        }
+        const evLeague = (ev.league ?? {}) as Record<string, unknown>;
+        const row = {
+          id: String(ev.id ?? ''),
+          date: String(ev.date ?? ''),
+          leagueName: translateLeagueName(String(evLeague.name ?? leagueName), String(evLeague.slug ?? league)),
+          homeName: hName,
+          awayName: aName,
+          homeAbbr: String(homeTeam.abbreviation ?? hName.slice(0, 3)).toUpperCase(),
+          awayAbbr: String(awayTeam.abbreviation ?? aName.slice(0, 3)).toUpperCase(),
+          homeColor: sanitizeHex(homeTeam.color, '#1E293B'),
+          awayColor: sanitizeHex(awayTeam.color, '#1E293B'),
+          homeLogo: extractTeamLogo(homeTeam, sport),
+          awayLogo: extractTeamLogo(awayTeam, sport),
+          homeScore: state === 'pre' ? null : hScore,
+          awayScore: state === 'pre' ? null : aScore,
+          state,
+          statusText: state === 'post' ? 'MS' : state === 'in' ? 'Canlı' : 'Planlı',
+          isHome,
+          result,
+        };
+        if (state === 'post') previousMatches.push(row);
+        else upcomingMatches.push(row);
+      }
+
+      previousMatches.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      upcomingMatches.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+      let coachName: string | undefined;
+      let formation: string | undefined;
+      const squad: Array<{ id: string; name: string; jersey: string; position: string; age?: number }> = [];
+
+      if (rosterRes.status === 'fulfilled') {
+        const rJson = rosterRes.value;
+        const coaches = Array.isArray(rJson.coach) ? (rJson.coach as Record<string, unknown>[]) : [];
+        if (coaches.length > 0) {
+          const c = coaches[0];
+          const cName = String(c.displayName ?? `${c.firstName ?? ''} ${c.lastName ?? ''}`).trim();
+          if (cName) coachName = cName;
+        }
+        const rTeam = (rJson.team ?? {}) as Record<string, unknown>;
+        if (typeof rTeam.formation === 'string' && rTeam.formation.trim()) {
+          formation = rTeam.formation.trim();
+        }
+        const athletesRaw = Array.isArray(rJson.athletes) ? (rJson.athletes as Record<string, unknown>[]) : [];
+        for (const item of athletesRaw) {
+          const nested = Array.isArray(item.items) ? (item.items as Record<string, unknown>[]) : null;
+          const groupPos = String(item.position ?? '');
+          const list = nested ?? [item];
+          for (const a of list) {
+            const pName = String(a.displayName ?? a.fullName ?? a.shortName ?? '').trim();
+            if (!pName) continue;
+            const posObj = (a.position ?? {}) as Record<string, unknown>;
+            const rawPos = String(posObj.displayName ?? posObj.name ?? posObj.abbreviation ?? groupPos);
+            const ageVal = typeof a.age === 'number' && Number.isFinite(a.age) ? Math.round(a.age) : undefined;
+            squad.push({
+              id: String(a.id ?? pName),
+              name: pName,
+              jersey: a.jersey !== undefined ? String(a.jersey) : '-',
+              position: translatePositionLong(rawPos),
+              age: ageVal,
+            });
+          }
+        }
+      }
+
+      if (!coachName && Array.isArray(teamObj.coaches) && teamObj.coaches.length > 0) {
+        const c = teamObj.coaches[0] as Record<string, unknown>;
+        const cName = String(c.displayName ?? `${c.firstName ?? ''} ${c.lastName ?? ''}`).trim();
+        if (cName) coachName = cName;
+      }
+
+      let standings: Array<Record<string, unknown>> = [];
+      let leagueRank: number | undefined;
+      let pointsPerGame: number | undefined;
+      if (standingsRes.status === 'fulfilled') {
+        const sJson = standingsRes.value;
+        const children = Array.isArray(sJson.children) ? (sJson.children as Record<string, unknown>[]) : [];
+        const rawGroups = children.length > 0 ? children : [sJson];
+        for (const g of rawGroups) {
+          const stObj = (g.standings ?? {}) as Record<string, unknown>;
+          const entriesRaw = Array.isArray(stObj.entries) ? (stObj.entries as Record<string, unknown>[]) : [];
+          const mapped = entriesRaw.map((entry, idx) => {
+            const tm = (entry.team ?? {}) as Record<string, unknown>;
+            const tmName = String(tm.displayName ?? tm.name ?? `Takım ${idx + 1}`);
+            const statsArr = Array.isArray(entry.stats) ? (entry.stats as Record<string, unknown>[]) : [];
+            const getNum = (statName: string, def = 0): number => {
+              const found = statsArr.find((st) => String(st.name ?? '').toLowerCase() === statName.toLowerCase());
+              if (!found) return def;
+              const v = typeof found.value === 'number' ? found.value : parseFloat(String(found.value ?? def));
+              return Number.isFinite(v) ? v : def;
+            };
+            const wins = Math.round(getNum('wins'));
+            const draws = Math.round(getNum('ties'));
+            const losses = Math.round(getNum('losses'));
+            const played = Math.round(getNum('gamesPlayed', wins + draws + losses));
+            const goalsFor = Math.round(getNum('pointsFor'));
+            const goalsAgainst = Math.round(getNum('pointsAgainst'));
+            const goalDiff = Math.round(getNum('pointDifferential', goalsFor - goalsAgainst));
+            const points = Math.round(getNum('points', wins * 3 + draws));
+            const rawRank = getNum('rank', getNum('playoffSeed', idx + 1));
+            const note = (entry.note ?? {}) as Record<string, unknown>;
+            return {
+              rank: rawRank > 0 ? Math.round(rawRank) : idx + 1,
+              teamId: String(tm.id ?? tmName),
+              teamName: tmName,
+              abbreviation: String(tm.abbreviation ?? tmName.slice(0, 3)).toUpperCase(),
+              primaryColor: sanitizeHex(tm.color, '#1E293B'),
+              secondaryColor: sanitizeHex(tm.alternateColor, '#F8FAFC'),
+              logo: extractTeamLogo(tm, sport),
+              played,
+              wins,
+              draws,
+              losses,
+              goalsFor,
+              goalsAgainst,
+              goalDiff,
+              points,
+              noteColor: note.color ? sanitizeHex(note.color, '#64748B') : undefined,
+              noteLabel: note.description ? translateStandingNote(String(note.description)) : undefined,
+            };
+          });
+          mapped.sort((a, b) => a.rank - b.rank || b.points - a.points);
+          const foundTeam = mapped.find(
+            (e) => e.teamId === teamId || e.teamName.toLowerCase() === tName.toLowerCase()
+          );
+          if (foundTeam) {
+            standings = mapped;
+            leagueRank = foundTeam.rank;
+            if (foundTeam.played > 0) {
+              pointsPerGame = Math.round((foundTeam.points / foundTeam.played) * 100) / 100;
+            }
+            break;
+          }
+          if (standings.length === 0 && mapped.length > 0) standings = mapped;
+        }
+      }
+
+      if (pointsPerGame === undefined && previousMatches.length > 0) {
+        let pts = 0;
+        for (const m of previousMatches) {
+          if (m.result === 'W') pts += 3;
+          else if (m.result === 'D') pts += 1;
+        }
+        pointsPerGame = Math.round((pts / previousMatches.length) * 100) / 100;
+      }
+
+      if (!formation && sport === 'soccer') {
+        const defs = squad.filter((p) => p.position === 'Defans').length;
+        const mids = squad.filter((p) => p.position === 'Orta Saha').length;
+        const fwds = squad.filter((p) => p.position === 'Forvet').length;
+        if (defs >= 3 && mids >= 3 && fwds >= 1) {
+          formation = fwds >= 3 ? '4-3-3' : defs >= 5 ? '3-4-2-1' : '4-2-3-1';
+        }
+      }
+
+      const news: Array<{ id: string; title: string; summary: string; dateLabel: string; source: string }> = [];
+      if (newsRes.status === 'fulfilled') {
+        const articles = Array.isArray(newsRes.value.articles)
+          ? (newsRes.value.articles as Record<string, unknown>[])
+          : [];
+        for (const a of articles.slice(0, 6)) {
+          const title = String(a.headline ?? a.title ?? '').trim();
+          const summary = String(a.description ?? '').trim();
+          if (!title) continue;
+          const pub = a.published ? String(a.published) : '';
+          let dateLabel = 'Güncel';
+          if (pub) {
+            try {
+              dateLabel = new Date(pub).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
+            } catch {
+              dateLabel = 'Güncel';
+            }
+          }
+          news.push({
+            id: String(a.dataSourceIdentifier ?? a.id ?? title).slice(0, 48),
+            title,
+            summary: summary || 'Takım gündeminden güncel gelişme.',
+            dateLabel,
+            source: 'Spor Basını',
+          });
+        }
+      }
+
+      res.setHeader('Cache-Control', 's-maxage=120, stale-while-revalidate=300');
+      res.status(200).json({
+        team: {
+          id: teamId,
+          name: tName,
+          shortName: String(teamObj.shortDisplayName ?? tName),
+          abbreviation: String(teamObj.abbreviation ?? tName.slice(0, 3)).toUpperCase(),
+          sport,
+          league,
+          leagueName,
+          primaryColor,
+          secondaryColor,
+          logo: extractTeamLogo(teamObj, sport, teamId),
+        },
+        recordSummary: teamObj.recordSummary ? String(teamObj.recordSummary) : undefined,
+        standingSummary: teamObj.standingSummary ? String(teamObj.standingSummary) : undefined,
+        coachName,
+        formation,
+        pointsPerGame,
+        leagueRank,
+        standings: standings.slice(0, 24),
+        squad: squad.slice(0, 40),
+        news,
+        previousMatches: previousMatches.slice(0, 12),
+        upcomingMatches: upcomingMatches.slice(0, 12),
+      });
       return;
     }
 
@@ -963,18 +1469,198 @@ export default async function handler(req: any, res: any) {
       const sport = sportRaw as SportKey;
       const json = await fetchJson(
         `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/summary?event=${encodeURIComponent(eventId)}`,
-        8000
+        8500
       );
       const header = (json.header ?? {}) as Record<string, unknown>;
       const comps = Array.isArray(header.competitions) ? (header.competitions as Record<string, unknown>[]) : [];
       const hComp = comps[0] ?? {};
+      const headerCompetitors = Array.isArray(hComp.competitors)
+        ? (hComp.competitors as Record<string, unknown>[])
+        : [];
+      const homeHeader = headerCompetitors.find((c) => c.homeAway === 'home') ?? headerCompetitors[0];
+      const awayHeader = headerCompetitors.find((c) => c.homeAway === 'away') ?? headerCompetitors[1];
+      const homeId = String(homeHeader?.id ?? '');
+      const awayId = String(awayHeader?.id ?? '');
       const status = (hComp.status ?? {}) as Record<string, unknown>;
       const stateRaw = String(((status.type ?? {}) as Record<string, unknown>).state ?? 'pre');
       const state: 'pre' | 'in' | 'post' = stateRaw === 'in' || stateRaw === 'post' ? stateRaw : 'pre';
       const gameInfo = (json.gameInfo ?? {}) as Record<string, unknown>;
       const venueObj = (gameInfo.venue ?? {}) as Record<string, unknown>;
       const venueAddr = (venueObj.address ?? {}) as Record<string, unknown>;
-      const realOdds = extractBettingOdds(json.pickcenter, sport);
+      const rawOfficials = Array.isArray(gameInfo.officials)
+        ? (gameInfo.officials as Record<string, unknown>[])
+        : [];
+      const officials = rawOfficials.map((o) => String(o.displayName ?? '')).filter(Boolean).slice(0, 6);
+
+      const rawKeyEvents = Array.isArray(json.keyEvents)
+        ? (json.keyEvents as Record<string, unknown>[])
+        : Array.isArray(json.plays)
+          ? (json.plays as Record<string, unknown>[]).slice(-30)
+          : [];
+      const events = rawKeyEvents
+        .map((ke, idx) => {
+          const typeObj = (ke.type ?? {}) as Record<string, unknown>;
+          const clockObj = (ke.clock ?? {}) as Record<string, unknown>;
+          const teamObj = (ke.team ?? {}) as Record<string, unknown>;
+          const participants = Array.isArray(ke.participants)
+            ? (ke.participants as Record<string, unknown>[])
+            : [];
+          const athlete = (participants[0]?.athlete ?? {}) as Record<string, unknown>;
+          const playerName = athlete.displayName ? String(athlete.displayName) : undefined;
+          const tId = String(teamObj.id ?? '');
+          const teamSide: 'home' | 'away' | 'neutral' =
+            tId && tId === homeId ? 'home' : tId && tId === awayId ? 'away' : 'neutral';
+          const rawType = String(typeObj.text ?? '').toLowerCase();
+          let type = 'info';
+          if (rawType.includes('own goal')) type = 'own_goal';
+          else if (rawType.includes('penalty') && rawType.includes('goal')) type = 'penalty';
+          else if (rawType.includes('goal')) type = 'goal';
+          else if (rawType.includes('red card')) type = 'red_card';
+          else if (rawType.includes('yellow card')) type = 'yellow_card';
+          else if (rawType.includes('substitution')) type = 'substitution';
+          return {
+            id: `${eventId}-ev-${idx}`,
+            minute: String(clockObj.displayValue ?? ''),
+            text: String(ke.shortText ?? ke.text ?? typeObj.text ?? (playerName || 'Olay')),
+            type,
+            teamSide,
+            player: playerName,
+          };
+        })
+        .reverse()
+        .slice(0, 25);
+
+      const boxscore = (json.boxscore ?? {}) as Record<string, unknown>;
+      const teamsStats = Array.isArray(boxscore.teams) ? (boxscore.teams as Record<string, unknown>[]) : [];
+      const homeStatsEntry =
+        teamsStats.find((t) => String(((t.team ?? {}) as Record<string, unknown>).id ?? '') === homeId) ??
+        teamsStats[0];
+      const awayStatsEntry =
+        teamsStats.find((t) => String(((t.team ?? {}) as Record<string, unknown>).id ?? '') === awayId) ??
+        teamsStats[1];
+      const homeStatList = Array.isArray(homeStatsEntry?.statistics)
+        ? (homeStatsEntry.statistics as Record<string, unknown>[])
+        : [];
+      const awayStatList = Array.isArray(awayStatsEntry?.statistics)
+        ? (awayStatsEntry.statistics as Record<string, unknown>[])
+        : [];
+      const awayByName = new Map<string, string>();
+      for (const s of awayStatList) awayByName.set(String(s.name ?? s.label ?? ''), String(s.displayValue ?? '0'));
+      const stats = homeStatList
+        .map((s) => {
+          const key = String(s.name ?? s.label ?? '');
+          const label = STAT_LABELS_TR[key];
+          if (!label) return null;
+          const hv = String(s.displayValue ?? '0');
+          const av = awayByName.get(key) ?? '0';
+          const hn = parseFloat(hv.replace(/[^0-9.]/g, '')) || 0;
+          const an = parseFloat(av.replace(/[^0-9.]/g, '')) || 0;
+          const total = hn + an;
+          return {
+            label,
+            homeValue: hv,
+            awayValue: av,
+            homePercent: total > 0 ? Math.round((hn / total) * 100) : 50,
+            awayPercent: total > 0 ? Math.round((an / total) * 100) : 50,
+          };
+        })
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+        .slice(0, 16);
+
+      const quickStats = extractQuickStats(homeStatList, awayStatList);
+
+      const parseRoster = (rosterEntry: Record<string, unknown> | undefined) => {
+        const rawList = Array.isArray(rosterEntry?.roster)
+          ? (rosterEntry.roster as Record<string, unknown>[])
+          : [];
+        return rawList.map((p, idx) => {
+          const athlete = (p.athlete ?? {}) as Record<string, unknown>;
+          const pos = (p.position ?? {}) as Record<string, unknown>;
+          const pStats = Array.isArray(p.stats) ? (p.stats as Record<string, unknown>[]) : [];
+          const getStat = (n: string) => {
+            const s = pStats.find((x) => String(x.name ?? '') === n);
+            return typeof s?.value === 'number' ? s.value : 0;
+          };
+          return {
+            id: String(athlete.id ?? idx),
+            name: String(athlete.displayName ?? athlete.fullName ?? 'Oyuncu'),
+            shortName: String(athlete.shortName ?? athlete.displayName ?? 'Oyuncu'),
+            jersey: String(p.jersey ?? '-'),
+            position: translatePositionShort(String(pos.displayName ?? pos.name ?? pos.abbreviation ?? '')),
+            starter: p.starter === true,
+            subbedIn: p.subbedIn === true,
+            subbedOut: p.subbedOut === true,
+            goals: getStat('totalGoals') + getStat('points'),
+            assists: getStat('goalAssists') + getStat('assists'),
+            yellowCards: getStat('yellowCards'),
+            redCards: getStat('redCards'),
+          };
+        });
+      };
+
+      const rostersRaw = Array.isArray(json.rosters) ? (json.rosters as Record<string, unknown>[]) : [];
+      const homeRosterEntry =
+        rostersRaw.find(
+          (r) => r.homeAway === 'home' || String(((r.team ?? {}) as Record<string, unknown>).id ?? '') === homeId
+        ) ?? rostersRaw[0];
+      const awayRosterEntry =
+        rostersRaw.find(
+          (r) => r.homeAway === 'away' || String(((r.team ?? {}) as Record<string, unknown>).id ?? '') === awayId
+        ) ?? rostersRaw[1];
+
+      const extractStanding = (stObj: Record<string, unknown> | undefined, teamId: string) => {
+        const groups = Array.isArray(stObj?.groups) ? (stObj.groups as Record<string, unknown>[]) : [];
+        for (const g of groups) {
+          const st = (g.standings ?? {}) as Record<string, unknown>;
+          const entries = Array.isArray(st.entries) ? (st.entries as Record<string, unknown>[]) : [];
+          const found = entries.find((e) => String(e.id ?? '') === teamId);
+          if (found) {
+            const stArr = Array.isArray(found.stats) ? (found.stats as Record<string, unknown>[]) : [];
+            const getS = (n: string) => {
+              const item = stArr.find((x) => String(x.name ?? '') === n);
+              return typeof item?.value === 'number'
+                ? item.value
+                : parseInt(String(item?.displayValue ?? '0'), 10) || 0;
+            };
+            return {
+              teamId,
+              teamName: String(found.team ?? ''),
+              rank: getS('rank') || null,
+              played: getS('gamesPlayed'),
+              wins: getS('wins'),
+              draws: getS('ties'),
+              losses: getS('losses'),
+              goalDiff: getS('pointDifferential'),
+              points: getS('points'),
+            };
+          }
+        }
+        return null;
+      };
+
+      const extractLastFive = (arr: unknown, teamId: string) => {
+        if (!Array.isArray(arr)) return [];
+        const entry = (arr as Record<string, unknown>[]).find(
+          (x) => String(((x.team ?? {}) as Record<string, unknown>).id ?? '') === teamId
+        );
+        const evs = Array.isArray(entry?.events) ? (entry.events as Record<string, unknown>[]) : [];
+        return evs.slice(0, 5).map((ev, idx) => {
+          const opp = (ev.opponent ?? {}) as Record<string, unknown>;
+          const resRaw = String(ev.gameResult ?? 'D').toUpperCase();
+          return {
+            id: String(ev.id ?? `l5-${idx}`),
+            date: String(ev.gameDate ?? ''),
+            opponent: String(opp.displayName ?? opp.name ?? 'Rakip'),
+            score: String(ev.score ?? '-'),
+            result: resRaw === 'W' || resRaw === 'L' ? resRaw : 'D',
+            homeAway: ev.atVs === '@' ? 'A' : 'H',
+            league: String(ev.leagueAbbreviation ?? ev.leagueName ?? ''),
+          };
+        });
+      };
+
+      const standingsObj = json.standings as Record<string, unknown> | undefined;
+      const realOdds = extractBettingOdds(json.odds ?? json.pickcenter, sport);
       const winProb = computeWinProbabilities(sport, state, null, null, 0, realOdds);
       const odds = realOdds ?? estimateFallbackOdds(winProb, sport);
       const now = Date.now();
@@ -987,18 +1673,24 @@ export default async function handler(req: any, res: any) {
         venue: venueObj.fullName ? String(venueObj.fullName) : undefined,
         city: venueAddr.city ? String(venueAddr.city) : undefined,
         attendance: typeof gameInfo.attendance === 'number' ? gameInfo.attendance : undefined,
-        officials: [],
-        events: [],
-        commentary: [],
-        stats: [],
-        quickStats: null,
+        officials,
+        events,
+        commentary: events.slice(0, 12).map((e, i) => ({
+          id: `c-${i}`,
+          minute: e.minute,
+          text: e.text,
+          type: e.type === 'goal' || e.type === 'penalty' || e.type === 'own_goal' ? 'goal' : e.type === 'yellow_card' || e.type === 'red_card' ? 'card' : 'info',
+          teamSide: e.teamSide,
+        })),
+        stats,
+        quickStats,
         xg: null,
-        homeRoster: [],
-        awayRoster: [],
-        homeStanding: null,
-        awayStanding: null,
-        homeLastFive: [],
-        awayLastFive: [],
+        homeRoster: parseRoster(homeRosterEntry),
+        awayRoster: parseRoster(awayRosterEntry),
+        homeStanding: extractStanding(standingsObj, homeId),
+        awayStanding: extractStanding(standingsObj, awayId),
+        homeLastFive: extractLastFive(json.lastFiveGames, homeId),
+        awayLastFive: extractLastFive(json.lastFiveGames, awayId),
         odds,
         winProb,
         tips: [],
@@ -1011,7 +1703,7 @@ export default async function handler(req: any, res: any) {
           labelEn: state === 'in' ? 'In Play' : state === 'post' ? 'Full Time' : 'Awaiting Kickoff',
           detailTr: league,
           detailEn: league,
-          possessionHome: 50,
+          possessionHome: quickStats?.homePossession ?? 50,
         },
         dangerLevel: 'none',
         fetchedAt: now,
