@@ -1,13 +1,19 @@
-import { useState } from 'react';
-import { X, LogOut, UserCheck, Star, Palette } from 'lucide-react';
-import type { PublicUser, ThemeId, UserPreferences } from '../types/match';
+import { useEffect, useRef, useState } from 'react';
+import { X, LogOut, UserCheck, Star, Palette, AtSign, Crown, Info, Trophy, CheckCircle2, XCircle, Clock, Camera, Trash2 } from 'lucide-react';
+import type { ArenaCoupon, ArenaUserStats, PublicUser, ThemeId, UserPreferences } from '../types/match';
 import {
   loginLocalUser,
   logoutLocalUser,
+  quickSignInWithUsername,
   registerLocalUser,
+  sanitizeUsername,
   updateLocalUserProfile,
 } from '../utils/localAuth';
+import { useFirebaseAuth } from '../context/FirebaseContext';
+import { ensureAndLoadCloudProfile, saveCloudProfileIdentity } from '../lib/firestoreSync';
 import { THEME_OPTIONS } from '../utils/formatters';
+import { db } from '../lib/firebase';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 
 interface AuthModalProps {
   user: PublicUser | null;
@@ -37,14 +43,148 @@ export function AuthModal({
   onAuthChange,
   onClose,
 }: AuthModalProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const { firebaseUser, signInWithGoogle, signOutGoogle } = useFirebaseAuth();
+  const [mode, setMode] = useState<'quick' | 'login' | 'register'>('quick');
   const [name, setName] = useState(user?.name ?? '');
+  const [username, setUsername] = useState(user?.username ?? '');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [favoriteColor, setFavoriteColor] = useState(user?.favoriteColor ?? '#DC2626');
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [arenaStats, setArenaStats] = useState<ArenaUserStats | null>(null);
+  const [myCoupons, setMyCoupons] = useState<ArenaCoupon[]>([]);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const resizeImageToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 256;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.max(1, Math.round((height * maxDim) / width));
+              width = maxDim;
+            } else {
+              width = Math.max(1, Math.round((width * maxDim) / height));
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas hatası'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.8));
+        };
+        img.onerror = () => reject(new Error('Görsel okunamadı'));
+        img.src = String(reader.result);
+      };
+      reader.onerror = () => reject(new Error('Dosya okunamadı'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Lütfen JPEG, PNG veya WebP formatında bir fotoğraf seçin.');
+      return;
+    }
+    setError(null);
+    setSuccessMsg(null);
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      const res = await fetch('/api/profile/avatar-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: user.id, dataUrl }),
+      });
+      const data = (await res.json()) as { ok?: boolean; avatarDataUrl?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? 'Bu görsel kullanılamıyor, lütfen başka bir fotoğraf seçin.');
+        return;
+      }
+      const updated = updateLocalUserProfile(user.id, {
+        name: user.name,
+        username: user.username,
+        favoriteColor: user.favoriteColor,
+        avatarDataUrl: data.avatarDataUrl ?? dataUrl,
+      });
+      if (updated.user) {
+        onAuthChange({
+          ...updated.user,
+          loyaltyPoints: user.loyaltyPoints,
+          arenaPoints: user.arenaPoints,
+          arenaWonCoupons: user.arenaWonCoupons,
+          arenaLostCoupons: user.arenaLostCoupons,
+          arenaWonMatches: user.arenaWonMatches,
+          arenaLostMatches: user.arenaLostMatches,
+          isPremium: user.isPremium,
+        });
+        setSuccessMsg('Profil fotoğrafınız güncellendi.');
+      }
+    } catch {
+      setError('Profil fotoğrafı şu anda yüklenemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = () => {
+    if (!user) return;
+    const updated = updateLocalUserProfile(user.id, {
+      name: user.name,
+      username: user.username,
+      favoriteColor: user.favoriteColor,
+      avatarDataUrl: null,
+    });
+    fetch(`/api/profile/avatar/${encodeURIComponent(user.id)}`, { method: 'DELETE' }).catch(() => {});
+    if (updated.user) {
+      onAuthChange({
+        ...updated.user,
+        loyaltyPoints: user.loyaltyPoints,
+        arenaPoints: user.arenaPoints,
+        arenaWonCoupons: user.arenaWonCoupons,
+        arenaLostCoupons: user.arenaLostCoupons,
+        arenaWonMatches: user.arenaWonMatches,
+        arenaLostMatches: user.arenaLostMatches,
+        isPremium: user.isPremium,
+      });
+      setSuccessMsg('Profil fotoğrafınız kaldırıldı.');
+    }
+  };
+
+  useEffect(() => {
+    if (!user) {
+      setArenaStats(null);
+      setMyCoupons([]);
+      return;
+    }
+    let active = true;
+    fetch(`/api/arena/profile/${encodeURIComponent(user.id)}`)
+      .then((res) => res.json())
+      .then((data: { stats?: ArenaUserStats; coupons?: ArenaCoupon[] }) => {
+        if (!active) return;
+        if (data.stats) setArenaStats(data.stats);
+        if (Array.isArray(data.coupons)) setMyCoupons(data.coupons);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,21 +192,42 @@ export function AuthModal({
     setSuccessMsg(null);
     setBusy(true);
     try {
-      if (mode === 'register') {
-        const res = await registerLocalUser({ name, email, password, favoriteColor });
+      let activeUser: PublicUser | undefined;
+      if (mode === 'quick') {
+        const res = await quickSignInWithUsername({ username, favoriteColor });
+        if (res.error || !res.user) {
+          setError(res.error ?? 'Giriş yapılamadı.');
+          return;
+        }
+        activeUser = res.user;
+      } else if (mode === 'register') {
+        const res = await registerLocalUser({ name, username, email, password, favoriteColor });
         if (res.error || !res.user) {
           setError(res.error ?? 'Kayıt işlemi başarısız oldu.');
           return;
         }
-        onAuthChange(res.user);
-        onClose();
+        activeUser = res.user;
       } else {
         const res = await loginLocalUser({ email, password });
         if (res.error || !res.user) {
           setError(res.error ?? 'Giriş yapılamadı.');
           return;
         }
-        onAuthChange(res.user);
+        activeUser = res.user;
+      }
+
+      if (activeUser) {
+        await setDoc(doc(db, 'users', activeUser.id), {
+          uid: activeUser.id,
+          email: activeUser.email,
+          username: activeUser.username,
+          displayName: activeUser.name,
+          favoriteColor: activeUser.favoriteColor,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }, { merge: true }).catch(() => {});
+
+        onAuthChange(activeUser);
         onClose();
       }
     } finally {
@@ -74,17 +235,81 @@ export function AuthModal({
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    const updated = updateLocalUserProfile(user.id, { name, favoriteColor });
-    if (updated) {
-      onAuthChange(updated);
-      setSuccessMsg('Profil ayarları kaydedildi.');
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      const fbUser = await signInWithGoogle();
+      const cloud = await ensureAndLoadCloudProfile(fbUser, {
+        favoriteMatches: [],
+        favoriteLeagues: [],
+        prefs,
+      });
+      const fallbackHandle =
+        sanitizeUsername(fbUser.displayName || fbUser.email?.split('@')[0] || 'Taraftar') ||
+        'Taraftar';
+      onAuthChange({
+        id: fbUser.uid,
+        name: cloud?.displayName || fbUser.displayName || fallbackHandle,
+        username: cloud?.username || fallbackHandle,
+        email: fbUser.email || '',
+        favoriteColor: cloud?.favoriteColor || '#DC2626',
+        createdAt: new Date().toISOString(),
+      });
+      onClose();
+    } catch {
+      setError('Google ile giriş iptal edildi veya tamamlanamadı. Lütfen tekrar deneyin.');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleLogout = () => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setError(null);
+    setSuccessMsg(null);
+    if (firebaseUser && firebaseUser.uid === user.id) {
+      const clean = sanitizeUsername(username || name);
+      if (clean.length < 3) {
+        setError('Kullanıcı adı en az 3 karakter olmalıdır.');
+        return;
+      }
+      setBusy(true);
+      try {
+        await saveCloudProfileIdentity(firebaseUser.uid, {
+          username: clean,
+          displayName: name.trim() || clean,
+          favoriteColor,
+        });
+        onAuthChange({
+          ...user,
+          name: name.trim() || clean,
+          username: clean,
+          favoriteColor,
+        });
+        setSuccessMsg('Profiliniz buluta kaydedildi.');
+      } catch {
+        setError('Profil şu anda güncellenemedi.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    const res = updateLocalUserProfile(user.id, { name, username, favoriteColor });
+    if (res.error || !res.user) {
+      setError(res.error ?? 'Profil güncellenemedi.');
+      return;
+    }
+    onAuthChange(res.user);
+    setSuccessMsg('Profil ve kullanıcı adı kaydedildi.');
+  };
+
+  const handleLogout = async () => {
+    if (firebaseUser) {
+      await signOutGoogle().catch(() => {});
+    }
     logoutLocalUser();
     onAuthChange(null);
     onClose();
@@ -96,7 +321,7 @@ export function AuthModal({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="SkorTürk Üyelik"
+      aria-label="GoleBak Üyelik"
     >
       <div
         className="w-full max-w-md rounded-2xl border overflow-hidden shadow-2xl"
@@ -111,7 +336,13 @@ export function AuthModal({
           style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
         >
           <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-            {user ? 'Üyelik & Tercihler' : mode === 'login' ? 'SkorTürk Giriş' : 'Hesap Oluştur'}
+            {user ? (
+              'Üyelik & Kullanıcı Adı'
+            ) : (
+              <>
+                Gole<span className="text-red-600 dark:text-red-500">Bak</span> Giriş
+              </>
+            )}
           </h2>
           <button
             type="button"
@@ -127,26 +358,103 @@ export function AuthModal({
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="p-5 max-h-[82vh] overflow-y-auto">
           {user ? (
             <form onSubmit={handleSaveProfile} className="space-y-4">
+              {(user.isPremium || arenaStats?.isPremium) && (
+                <div
+                  className="rounded-xl border-2 px-4 py-3 flex items-center gap-3"
+                  style={{
+                    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                    borderColor: 'rgba(245, 158, 11, 0.65)',
+                  }}
+                >
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
+                    <Crown className="w-5 h-5 text-amber-500" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-amber-500">
+                      GoleBak Premium Üyesi
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Sıralama başarınız sayesinde profilinizde ve yorumlarınızda Premium rozetiniz aktiftir.
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div
-                className="flex items-center justify-between p-3.5 rounded-xl border"
+                className="flex items-center justify-between p-3.5 rounded-xl border gap-3"
                 style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-10 h-10 rounded-xl flex items-center justify-center font-display font-extrabold text-white shrink-0"
-                    style={{ backgroundColor: user.favoriteColor }}
-                  >
-                    {user.name.slice(0, 2).toUpperCase()}
+                  <div className="relative shrink-0">
+                    {user.avatarDataUrl ? (
+                      <img
+                        src={user.avatarDataUrl}
+                        alt={user.username || user.name}
+                        className="w-12 h-12 rounded-xl object-cover border"
+                        style={{ borderColor: 'var(--border-strong)' }}
+                      />
+                    ) : (
+                      <div
+                        className="w-12 h-12 rounded-xl flex items-center justify-center font-display font-extrabold text-white"
+                        style={{ backgroundColor: user.favoriteColor }}
+                      >
+                        {(user.username || user.name).slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Profil fotoğrafı yükle"
+                      aria-label="Profil fotoğrafı yükle"
+                      className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow cursor-pointer disabled:opacity-50"
+                    >
+                      <Camera className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleAvatarSelected}
+                      className="hidden"
+                    />
                   </div>
                   <div className="min-w-0">
-                    <div className="font-bold text-sm truncate" style={{ color: 'var(--text-primary)' }}>
-                      {user.name}
+                    <div className="font-bold text-sm truncate flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                      <span>@{user.username}</span>
+                      {(user.isPremium || arenaStats?.isPremium) && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-amber-500">
+                          <Crown className="w-3 h-3" />
+                          Premium
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                       {user.email}
+                    </div>
+                    <div className="flex items-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="text-[10.5px] font-bold text-red-600 dark:text-red-400 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        {avatarBusy ? 'Yükleniyor...' : 'Fotoğraf Seç'}
+                      </button>
+                      {user.avatarDataUrl && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveAvatar}
+                          className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold hover:underline cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          Kaldır
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -154,6 +462,103 @@ export function AuthModal({
                   <Star className="w-4 h-4" fill="currentColor" />
                   <span>{favoriteCount}</span>
                 </div>
+              </div>
+
+              {/* Arena & Coupon Profile Stats */}
+              <div
+                className="rounded-xl border p-3.5 space-y-2.5"
+                style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    <Trophy className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                    Arena &amp; Kupon İstatistiklerim
+                  </span>
+                  {arenaStats?.isPremium && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-amber-500">
+                      <Crown className="w-3 h-3" aria-hidden="true" />
+                      GoleBak Premium
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular text-xs">
+                  <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Arena Puanı</div>
+                    <div className="font-extrabold text-sm text-red-600 dark:text-red-400">
+                      {arenaStats?.arenaPoints ?? user.arenaPoints ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Tutan Kupon</div>
+                    <div className="font-extrabold text-sm text-emerald-500">
+                      {arenaStats?.wonCoupons ?? user.arenaWonCoupons ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Yatan Kupon</div>
+                    <div className="font-extrabold text-sm text-red-500">
+                      {arenaStats?.lostCoupons ?? user.arenaLostCoupons ?? 0}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  <span>
+                    <strong className="text-emerald-500">{arenaStats?.wonMatches ?? user.arenaWonMatches ?? 0} maç tuttu</strong>
+                    {' · '}
+                    <strong className="text-red-500">{arenaStats?.lostMatches ?? user.arenaLostMatches ?? 0} kaybetti</strong>
+                  </span>
+                  <span>
+                    Sadakat: <strong style={{ color: 'var(--text-primary)' }}>{arenaStats?.loyaltyPoints ?? user.loyaltyPoints ?? 0} P</strong>
+                  </span>
+                </div>
+                {myCoupons.length > 0 && (
+                  <div className="pt-2 border-t space-y-1 max-h-32 overflow-y-auto" style={{ borderColor: 'var(--border-hairline)' }}>
+                    {myCoupons.slice(0, 5).map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded"
+                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {c.status === 'won' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : c.status === 'lost' ? (
+                            <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          )}
+                          <span className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {c.title || `${c.legs.length} maçlık kupon`}
+                          </span>
+                        </div>
+                        <span className="font-mono-tabular font-bold shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                          {c.totalOdds.toFixed(2)}x · +{c.pointsAwarded}P
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1 text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  <AtSign className="w-3.5 h-3.5" />
+                  Kullanıcı Adı (Sohbet & Forum)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={24}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
               </div>
 
               <div>
@@ -225,6 +630,7 @@ export function AuthModal({
                 </div>
               </div>
 
+              {error && <div className="text-xs font-semibold text-red-500">{error}</div>}
               {successMsg && (
                 <div className="text-xs font-semibold" style={{ color: 'var(--success-text)' }}>
                   {successMsg}
@@ -234,8 +640,7 @@ export function AuthModal({
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent-brand)' }}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold text-white cursor-pointer bg-red-600 hover:bg-red-700"
                 >
                   <UserCheck className="w-4 h-4" />
                   Kaydet
@@ -256,39 +661,81 @@ export function AuthModal({
             </form>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleGoogleLogin}
+                className="w-full py-2.5 px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white text-[12px] font-black text-red-600 shadow-xs">
+                  G
+                </span>
+                <span>Google ile Giriş Yap</span>
+              </button>
+
+              <div className="flex items-center gap-2 text-[10.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                <span className="flex-1 h-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
+                <span>veya</span>
+                <span className="flex-1 h-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
+              </div>
+
               <div
-                className="grid grid-cols-2 p-1 rounded-lg"
+                className="grid grid-cols-3 p-1 rounded-lg"
                 style={{ backgroundColor: 'var(--bg-elevated)' }}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                  }}
-                  className="py-2 text-xs font-bold rounded-md cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: mode === 'login' ? 'var(--bg-surface)' : 'transparent',
-                    color: mode === 'login' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  Giriş Yap
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setError(null);
-                  }}
-                  className="py-2 text-xs font-bold rounded-md cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: mode === 'register' ? 'var(--bg-surface)' : 'transparent',
-                    color: mode === 'register' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  Kayıt Ol
-                </button>
+                {(
+                  [
+                    { id: 'quick', label: 'Hızlı Giriş' },
+                    { id: 'login', label: 'Giriş Yap' },
+                    { id: 'register', label: 'Kayıt Ol' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMode(item.id);
+                      setError(null);
+                    }}
+                    className="py-2 text-xs font-bold rounded-md cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: mode === item.id ? 'var(--bg-surface)' : 'transparent',
+                      color: mode === item.id ? 'var(--text-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
+
+              {(mode === 'quick' || mode === 'register') && (
+                <div>
+                  <label className="flex items-center gap-1 text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <AtSign className="w-3.5 h-3.5" />
+                    Kullanıcı Adı
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={24}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Örn: TribünKralı1905"
+                    className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              )}
 
               {mode === 'register' && (
                 <div>
@@ -311,46 +758,50 @@ export function AuthModal({
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  E-posta
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ornek@posta.com"
-                  className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
-              </div>
+              {(mode === 'login' || mode === 'register') && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                      E-posta
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="ornek@posta.com"
+                      className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
 
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Şifre
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="En az 6 karakter"
-                  className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
-                  style={{
-                    backgroundColor: 'var(--bg-canvas)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
-              </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                      Şifre
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="En az 6 karakter"
+                      className="w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                </>
+              )}
 
-              {mode === 'register' && (
+              {(mode === 'quick' || mode === 'register') && (
                 <div>
                   <label className="block text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
                     Takım Rengin
@@ -373,34 +824,36 @@ export function AuthModal({
                 </div>
               )}
 
-              {error && (
-                <div className="text-xs font-semibold text-red-500">{error}</div>
-              )}
+              {error && <div className="text-xs font-semibold text-red-500">{error}</div>}
 
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full py-2.5 rounded-lg text-sm font-bold text-white cursor-pointer disabled:opacity-60"
-                style={{ backgroundColor: 'var(--accent-brand)' }}
+                className="w-full py-2.5 rounded-lg text-sm font-bold text-white cursor-pointer disabled:opacity-60 bg-red-600 hover:bg-red-700"
               >
                 {busy
                   ? 'İşleniyor...'
-                  : mode === 'login'
-                    ? 'Giriş Yap'
-                    : 'Hesap Oluştur ve Devam Et'}
+                  : mode === 'quick'
+                    ? 'Kullanıcı Adıyla Katıl'
+                    : mode === 'login'
+                      ? 'Giriş Yap'
+                      : 'Hesap Oluştur ve Devam Et'}
               </button>
             </form>
           )}
 
-          <p
-            className="mt-4 pt-3 border-t text-[11px] leading-relaxed"
+          <div
+            className="mt-4 pt-3 border-t flex items-start gap-2 text-[11px] leading-relaxed"
             style={{
               borderColor: 'var(--border-hairline)',
               color: 'var(--text-muted)',
             }}
           >
-            Üyelik bilgileri (şifreniz tuzlanmış SHA-256 özeti olarak) ve favori maçlarınız bu cihazın tarayıcısında yerel olarak saklanır.
-          </p>
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Google ile giriş yaptığınızda profiliniz, favorileriniz, ekran tercihleriniz ve kayıtlı kuponlarınız bulut hesabınızla otomatik eşitlenir.
+            </span>
+          </div>
         </div>
       </div>
     </div>

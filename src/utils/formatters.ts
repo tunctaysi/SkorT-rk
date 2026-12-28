@@ -1,4 +1,4 @@
-import type { MatchSummaryCard, SportKey, ThemeId } from '../types/match';
+import type { FontFamilyId, MatchSummaryCard, OddsCountryCode, SportKey, ThemeId } from '../types/match';
 
 export interface ClockAnchor {
   baseSec: number;
@@ -31,9 +31,80 @@ export const THEME_OPTIONS: Array<{
   { id: 'ocean', label: 'Gece Mavisi', swatchBg: '#0A1426', swatchSurface: '#111F38', swatchAccent: '#F43F5E' },
 ];
 
-export function formatOdd(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+export const FONT_OPTIONS: Array<{
+  id: FontFamilyId;
+  label: string;
+  sample: string;
+  familyCss: string;
+}> = [
+  { id: 'jakarta', label: 'Modern Sans', sample: 'GoleBak 2-1', familyCss: "'Plus Jakarta Sans', system-ui, sans-serif" },
+  { id: 'barlow', label: 'Sportif Grotesk', sample: 'GoleBak 2-1', familyCss: "'Barlow Condensed', system-ui, sans-serif" },
+  { id: 'system', label: 'Klasik Okunaklı', sample: 'GoleBak 2-1', familyCss: 'system-ui, -apple-system, sans-serif' },
+  { id: 'mono', label: 'Kompakt Mono', sample: 'GoleBak 2-1', familyCss: "'JetBrains Mono', ui-monospace, monospace" },
+];
+
+export const ODDS_COUNTRY_OPTIONS: Array<{
+  code: OddsCountryCode;
+  country: string;
+  formatLabel: string;
+  example: string;
+}> = [
+  { code: 'tr', country: 'Türkiye (İddaa)', formatLabel: 'Ondalık Oran', example: '1.85' },
+  { code: 'eu', country: 'Avrupa', formatLabel: 'Ondalık Oran', example: '1.85' },
+  { code: 'uk', country: 'İngiltere', formatLabel: 'Kesirli Oran', example: '17/20' },
+  { code: 'us', country: 'ABD', formatLabel: 'Amerikan (+/-)', example: '-118' },
+];
+
+const ODDS_PREF_KEY = 'golebak_preferences_v1';
+
+export function getActiveOddsCountry(): OddsCountryCode {
+  try {
+    const raw = localStorage.getItem(ODDS_PREF_KEY);
+    if (!raw) return 'tr';
+    const parsed = JSON.parse(raw) as { oddsCountry?: string };
+    if (parsed.oddsCountry === 'uk' || parsed.oddsCountry === 'eu' || parsed.oddsCountry === 'us') {
+      return parsed.oddsCountry;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'tr';
+}
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+export function formatOddByCountry(
+  val: number | null | undefined,
+  country: OddsCountryCode
+): string {
+  if (val === null || val === undefined || !Number.isFinite(val) || val <= 1) return '-';
+  if (country === 'uk') {
+    const net = val - 1;
+    const denom = 20;
+    const num = Math.max(1, Math.round(net * denom));
+    const d = gcd(num, denom);
+    return `${num / d}/${denom / d}`;
+  }
+  if (country === 'us') {
+    if (val >= 2) return `+${Math.round((val - 1) * 100)}`;
+    return `${Math.round(-100 / (val - 1))}`;
+  }
   return val.toFixed(2);
+}
+
+export function formatOdd(val: number | null | undefined, country?: OddsCountryCode): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '-';
+  const activeCountry = country ?? getActiveOddsCountry();
+  return formatOddByCountry(val, activeCountry);
 }
 
 export function getContrastText(hexColor: string): string {

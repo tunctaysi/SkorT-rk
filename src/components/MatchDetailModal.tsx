@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X,
   Star,
   AlertTriangle,
+  AlertCircle,
   MapPin,
   Users,
   Shield,
@@ -15,17 +16,31 @@ import {
   Flag,
   Target,
   Crosshair,
+  MessageSquare,
+  MessageCircle,
+  CloudSun,
+  UserX,
+  Crown,
+  Send,
+  ThumbsUp,
+  Briefcase,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
+  ChatMessageItem,
+  ForumPostItem,
   Lang,
   LastGameItem,
   MatchDetailData,
   MatchSummaryCard,
+  PublicUser,
   RosterPlayer,
   TeamStandingInfo,
 } from '../types/match';
 import { formatOdd, getLiveClockDisplay, type ClockAnchor } from '../utils/formatters';
 import { UI_TEXT } from '../utils/i18n';
+import { filterProfanity } from '../utils/profanity';
 import { TeamColorBadge } from './TeamColorBadge';
 import { MatchSimulation } from './MatchSimulation';
 
@@ -34,12 +49,25 @@ interface MatchDetailModalProps {
   nowMs: number;
   clockAnchor?: ClockAnchor;
   lang: Lang;
+  user: PublicUser | null;
+  onOpenAuth: () => void;
   isFavorite: boolean;
+  showBettingBulletin?: boolean;
   onToggleFavorite: (matchId: string) => void;
   onClose: () => void;
 }
 
-type DetailTab = 'sim' | 'commentary' | 'stats' | 'tips' | 'rosters' | 'form' | 'odds' | 'info';
+type DetailTab =
+  | 'sim'
+  | 'commentary'
+  | 'stats'
+  | 'tips'
+  | 'rosters'
+  | 'form'
+  | 'odds'
+  | 'chat'
+  | 'forum'
+  | 'info';
 
 function getResultBadge(res: LastGameItem['result']): { label: string; bg: string; color: string } {
   if (res === 'W') return { label: 'G', bg: 'rgba(22,163,74,0.18)', color: '#16A34A' };
@@ -140,10 +168,9 @@ function renderRosterList(roster: RosterPlayer[], teamColor: string) {
 }
 
 function renderStandingCard(
-  title: string,
+  team: { name: string; abbreviation: string; primaryColor: string; secondaryColor: string; logo?: string },
   standing: TeamStandingInfo | null,
-  lastFive: LastGameItem[],
-  color: string
+  lastFive: LastGameItem[]
 ) {
   return (
     <div
@@ -155,9 +182,16 @@ function renderStandingCard(
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+          <TeamColorBadge
+            primaryColor={team.primaryColor}
+            secondaryColor={team.secondaryColor}
+            abbreviation={team.abbreviation}
+            name={team.name}
+            logo={team.logo}
+            size="xs"
+          />
           <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-            {title}
+            {team.name}
           </span>
         </div>
         {standing && (
@@ -233,16 +267,71 @@ export function MatchDetailModal({
   nowMs,
   clockAnchor,
   lang,
+  user,
+  onOpenAuth,
   isFavorite,
+  showBettingBulletin = true,
   onToggleFavorite,
   onClose,
 }: MatchDetailModalProps) {
   const t = UI_TEXT[lang];
   const [tab, setTab] = useState<DetailTab>('stats');
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateTabScrollState = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateTabScrollState();
+    const el = tabStripRef.current;
+    const onWheel = (e: WheelEvent) => {
+      if (!el || el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el?.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', updateTabScrollState);
+    return () => {
+      el?.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', updateTabScrollState);
+    };
+  }, [updateTabScrollState, showBettingBulletin]);
+
+  const scrollTabsBy = useCallback((delta: number) => {
+    tabStripRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    if (!showBettingBulletin && (tab === 'tips' || tab === 'odds')) {
+      setTab('stats');
+    }
+  }, [showBettingBulletin, tab]);
   const [detail, setDetail] = useState<MatchDetailData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rosterSide, setRosterSide] = useState<'both' | 'home' | 'away'>('both');
+
+  // Live Chat state
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatNotice, setChatNotice] = useState<string | null>(null);
+  const [chatSending, setChatSending] = useState(false);
+
+  // Pre-match Forum state
+  const [forumPosts, setForumPosts] = useState<ForumPostItem[]>([]);
+  const [forumPred, setForumPred] = useState<ForumPostItem['prediction']>('MS 1');
+  const [forumScore, setForumScore] = useState('');
+  const [forumComment, setForumComment] = useState('');
+  const [forumNotice, setForumNotice] = useState<string | null>(null);
+  const [forumSending, setForumSending] = useState(false);
 
   const { clockText, periodLabel } = getLiveClockDisplay(match, nowMs, clockAnchor);
   const isLive = match.state === 'in';
@@ -301,6 +390,130 @@ export function MatchDetailModal({
       if (intervalId !== undefined) window.clearInterval(intervalId);
     };
   }, [match.id, match.sport, match.leagueSlug, match.state]);
+
+  useEffect(() => {
+    if (tab !== 'chat') return;
+    let active = true;
+    const loadChat = () => {
+      fetch(`/api/community/chat/${encodeURIComponent(match.id)}`)
+        .then((res) => res.json())
+        .then((data: { messages?: ChatMessageItem[] }) => {
+          if (active && Array.isArray(data.messages)) setChatMessages(data.messages);
+        })
+        .catch(() => {});
+    };
+    loadChat();
+    const timer = window.setInterval(loadChat, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [tab, match.id]);
+
+  useEffect(() => {
+    if (tab !== 'forum') return;
+    let active = true;
+    fetch(`/api/community/forum/${encodeURIComponent(match.id)}`)
+      .then((res) => res.json())
+      .then((data: { posts?: ForumPostItem[] }) => {
+        if (active && Array.isArray(data.posts)) setForumPosts(data.posts);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [tab, match.id]);
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      onOpenAuth();
+      return;
+    }
+    const raw = chatInput.trim();
+    if (!raw || chatSending) return;
+    const { cleanText } = filterProfanity(raw);
+    setChatSending(true);
+    setChatNotice(null);
+    try {
+      const res = await fetch(`/api/community/chat/${encodeURIComponent(match.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          username: user.username || user.name,
+          color: user.favoriteColor,
+          text: cleanText,
+        }),
+      });
+      const data = (await res.json()) as {
+        message?: ChatMessageItem;
+        points?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.message) {
+        setChatNotice(data.error ?? 'Mesaj gönderilemedi, lütfen biraz bekleyin.');
+        return;
+      }
+      setChatMessages((prev) => [...prev, data.message!]);
+      setChatInput('');
+      setChatNotice(`+5 sadakat puanı kazandınız! (Toplam: ${data.points ?? 5} P)`);
+    } catch {
+      setChatNotice('Mesaj şu anda gönderilemedi.');
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const handleSendForum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      onOpenAuth();
+      return;
+    }
+    const raw = forumComment.trim();
+    if (raw.length < 3 || forumSending) return;
+    const { cleanText } = filterProfanity(raw);
+    setForumSending(true);
+    setForumNotice(null);
+    try {
+      const res = await fetch(`/api/community/forum/${encodeURIComponent(match.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          username: user.username || user.name,
+          color: user.favoriteColor,
+          prediction: forumPred,
+          scoreGuess: forumScore.trim().slice(0, 10),
+          comment: cleanText,
+        }),
+      });
+      const data = (await res.json()) as { post?: ForumPostItem; points?: number };
+      if (data.post) {
+        setForumPosts((prev) => [data.post!, ...prev]);
+        setForumComment('');
+        setForumScore('');
+        setForumNotice(
+          `Tahmininiz yayınlandı! +10 sadakat puanı kazandınız (Toplam: ${data.points ?? 10} P)`
+        );
+      }
+    } finally {
+      setForumSending(false);
+    }
+  };
+
+  const handleLikePost = async (postId: string) => {
+    const res = await fetch(`/api/community/forum/${encodeURIComponent(match.id)}/${encodeURIComponent(postId)}/like`, {
+      method: 'POST',
+    });
+    const data = (await res.json()) as { likes?: number };
+    if (typeof data.likes === 'number') {
+      setForumPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, likes: data.likes! } : p))
+      );
+    }
+  };
 
   const odds = detail?.odds ?? match.odds;
   const winProb = detail?.winProb ?? match.winProb;
@@ -387,6 +600,7 @@ export function MatchDetailModal({
                 secondaryColor={match.home.secondaryColor}
                 abbreviation={match.home.abbreviation}
                 name={match.home.name}
+                logo={match.home.logo}
                 size="md"
               />
               <div className="flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold leading-snug" style={{ color: 'var(--text-primary)' }}>
@@ -430,6 +644,7 @@ export function MatchDetailModal({
                 secondaryColor={match.away.secondaryColor}
                 abbreviation={match.away.abbreviation}
                 name={match.away.name}
+                logo={match.away.logo}
                 size="md"
               />
               <div className="flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold leading-snug" style={{ color: 'var(--text-primary)' }}>
@@ -451,58 +666,113 @@ export function MatchDetailModal({
             </div>
           </div>
 
-          <div className="mt-3 space-y-1">
-            <div className="flex items-center justify-between text-[10.5px] font-mono-tabular font-semibold">
-              <span style={{ color: 'var(--text-primary)' }}>{t.winProbHome} %{winProb.homePct}</span>
-              {winProb.drawPct > 0 && <span style={{ color: 'var(--text-muted)' }}>{t.winProbDraw} %{winProb.drawPct}</span>}
-              <span style={{ color: 'var(--text-primary)' }}>{t.winProbAway} %{winProb.awayPct}</span>
+          {showBettingBulletin && (
+            <div className="mt-3 space-y-1">
+              <div className="flex items-center justify-between text-[10.5px] font-mono-tabular font-semibold">
+                <span style={{ color: 'var(--text-primary)' }}>{t.winProbHome} %{winProb.homePct}</span>
+                {winProb.drawPct > 0 && <span style={{ color: 'var(--text-muted)' }}>{t.winProbDraw} %{winProb.drawPct}</span>}
+                <span style={{ color: 'var(--text-primary)' }}>{t.winProbAway} %{winProb.awayPct}</span>
+              </div>
+              <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                <div className="h-full" style={{ width: `${winProb.homePct}%`, backgroundColor: match.home.primaryColor }} />
+                {winProb.drawPct > 0 && <div className="h-full opacity-55" style={{ width: `${winProb.drawPct}%`, backgroundColor: 'var(--text-muted)' }} />}
+                <div className="h-full" style={{ width: `${winProb.awayPct}%`, backgroundColor: match.away.primaryColor }} />
+              </div>
             </div>
-            <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-              <div className="h-full" style={{ width: `${winProb.homePct}%`, backgroundColor: match.home.primaryColor }} />
-              {winProb.drawPct > 0 && <div className="h-full opacity-55" style={{ width: `${winProb.drawPct}%`, backgroundColor: 'var(--text-muted)' }} />}
-              <div className="h-full" style={{ width: `${winProb.awayPct}%`, backgroundColor: match.away.primaryColor }} />
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Detail Tabs */}
+        {/* Detail Tabs (horizontally scrollable with arrow controls & wheel support) */}
         <div
-          className="flex border-b px-2 gap-0.5 overflow-x-auto no-scrollbar"
+          className="relative shrink-0 border-b"
           style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
         >
-          {(
-            [
-              { id: 'stats', label: t.tabStats, Icon: Activity },
-              { id: 'sim', label: t.tabSim, Icon: Radio },
-              { id: 'commentary', label: t.tabCommentary, Icon: FileText },
-              { id: 'tips', label: t.tabTips, Icon: Lightbulb },
-              { id: 'rosters', label: t.tabRosters, Icon: Users },
-              { id: 'form', label: t.tabForm, Icon: Trophy },
-              { id: 'odds', label: t.tabOdds, Icon: TrendingUp },
-              { id: 'info', label: t.tabInfo, Icon: MapPin },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className="relative inline-flex items-center gap-1.5 px-2.5 py-3 sm:py-2.5 text-[11.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
-              >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{label}</span>
-                {active && (
-                  <span
-                    className="absolute bottom-0 left-0 right-0 h-[2px]"
-                    style={{ backgroundColor: 'var(--accent-brand)' }}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
+          {canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(-220)}
+              aria-label="Sola kaydır"
+              className="absolute left-0 top-0 bottom-0 z-10 w-8 flex items-center justify-center cursor-pointer transition-opacity hover:opacity-100"
+              style={{
+                background:
+                  'linear-gradient(to right, var(--bg-subtle) 65%, transparent)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+
+          <div
+            ref={tabStripRef}
+            onScroll={updateTabScrollState}
+            className="flex items-center px-2 gap-0.5 overflow-x-auto no-scrollbar scroll-smooth touch-pan-x"
+            role="tablist"
+            aria-label="Maç detay sekmeleri"
+          >
+            {(
+              [
+                { id: 'stats', label: t.tabStats, Icon: Activity },
+                { id: 'sim', label: t.tabSim, Icon: Radio },
+                { id: 'chat', label: t.tabChat, Icon: MessageSquare },
+                { id: 'forum', label: t.tabForum, Icon: MessageCircle },
+                { id: 'commentary', label: t.tabCommentary, Icon: FileText },
+                { id: 'tips', label: t.tabTips, Icon: Lightbulb },
+                { id: 'rosters', label: t.tabRosters, Icon: Users },
+                { id: 'form', label: t.tabForm, Icon: Trophy },
+                { id: 'odds', label: t.tabOdds, Icon: TrendingUp },
+                { id: 'info', label: t.tabInfo, Icon: AlertCircle },
+              ] as const
+            )
+              .filter((item) => showBettingBulletin || (item.id !== 'tips' && item.id !== 'odds'))
+              .map(({ id, label, Icon }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={(e) => {
+                    setTab(id);
+                    e.currentTarget.scrollIntoView({
+                      behavior: 'smooth',
+                      inline: 'nearest',
+                      block: 'nearest',
+                    });
+                  }}
+                  className="relative inline-flex items-center gap-1.5 px-2.5 py-3 sm:py-2.5 text-[11.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                >
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{label}</span>
+                  {active && (
+                    <span
+                      className="absolute bottom-0 left-0 right-0 h-[2px]"
+                      style={{ backgroundColor: 'var(--accent-brand)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {canScrollRight && (
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(220)}
+              aria-label="Sağa kaydır"
+              className="absolute right-0 top-0 bottom-0 z-10 w-8 flex items-center justify-center cursor-pointer transition-opacity hover:opacity-100"
+              style={{
+                background:
+                  'linear-gradient(to left, var(--bg-subtle) 65%, transparent)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Scrollable Content */}
@@ -724,7 +994,14 @@ export function MatchDetailModal({
                 {(rosterSide === 'both' || rosterSide === 'home') && (
                   <div className="space-y-2">
                     <div className="flex items-center gap-2 px-1">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: match.home.primaryColor }} />
+                      <TeamColorBadge
+                        primaryColor={match.home.primaryColor}
+                        secondaryColor={match.home.secondaryColor}
+                        abbreviation={match.home.abbreviation}
+                        name={match.home.name}
+                        logo={match.home.logo}
+                        size="xs"
+                      />
                       <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>{match.home.name}</span>
                     </div>
                     {renderRosterList(detail?.homeRoster ?? [], match.home.primaryColor)}
@@ -733,7 +1010,14 @@ export function MatchDetailModal({
                 {(rosterSide === 'both' || rosterSide === 'away') && (
                   <div className="space-y-2">
                     <div className="flex items-center gap-2 px-1">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: match.away.primaryColor }} />
+                      <TeamColorBadge
+                        primaryColor={match.away.primaryColor}
+                        secondaryColor={match.away.secondaryColor}
+                        abbreviation={match.away.abbreviation}
+                        name={match.away.name}
+                        logo={match.away.logo}
+                        size="xs"
+                      />
                       <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>{match.away.name}</span>
                     </div>
                     {renderRosterList(detail?.awayRoster ?? [], match.away.primaryColor)}
@@ -745,8 +1029,8 @@ export function MatchDetailModal({
 
           {tab === 'form' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {renderStandingCard(match.home.name, detail?.homeStanding ?? null, detail?.homeLastFive ?? [], match.home.primaryColor)}
-              {renderStandingCard(match.away.name, detail?.awayStanding ?? null, detail?.awayLastFive ?? [], match.away.primaryColor)}
+              {renderStandingCard(match.home, detail?.homeStanding ?? null, detail?.homeLastFive ?? [])}
+              {renderStandingCard(match.away, detail?.awayStanding ?? null, detail?.awayLastFive ?? [])}
             </div>
           )}
 
@@ -803,8 +1087,408 @@ export function MatchDetailModal({
             </div>
           )}
 
+          {tab === 'chat' && (
+            <div className="space-y-3">
+              <div
+                className="rounded-xl border p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Canlı tribün sohbeti · Her mesaj <strong>+5 sadakat puanı</strong>
+                </span>
+                <span className="inline-flex items-center gap-1 font-bold text-amber-500">
+                  <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                  İlk 3’e GoleBak Premium
+                </span>
+              </div>
+
+              <div
+                className="rounded-xl border p-3 space-y-2.5 max-h-[320px] min-h-[180px] overflow-y-auto"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-hairline)' }}
+              >
+                {chatMessages.length === 0 ? (
+                  <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Bu maç için henüz mesaj yok. İlk yorumu sen yaz, +5 sadakat puanı kazan!
+                  </div>
+                ) : (
+                  chatMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="rounded-lg px-3 py-2 border text-xs space-y-0.5"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {msg.avatarDataUrl ? (
+                            <img
+                              src={msg.avatarDataUrl}
+                              alt={msg.username}
+                              className="w-5 h-5 rounded-full object-cover shrink-0 border border-black/10"
+                            />
+                          ) : (
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: msg.color || '#DC2626' }}
+                            />
+                          )}
+                          <span className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                            @{msg.username}
+                          </span>
+                          {msg.isPremium && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-amber-500 shrink-0">
+                              <Crown className="w-3 h-3" aria-hidden="true" />
+                              Premium
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono-tabular text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                          {new Date(msg.createdAt).toLocaleTimeString('tr-TR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {msg.text}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {chatNotice && (
+                <div
+                  className={`text-xs font-semibold ${
+                    chatNotice.startsWith('+') ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+                >
+                  {chatNotice}
+                </div>
+              )}
+
+              <form onSubmit={handleSendChat} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={chatInput}
+                  maxLength={240}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={
+                    user
+                      ? `@${user.username} olarak maç hakkında yaz...`
+                      : 'Mesaj yazmak için kullanıcı adı seçin...'
+                  }
+                  className="flex-1 min-w-0 px-3 py-2.5 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={chatSending}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-extrabold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{user ? 'Gönder' : 'Giriş'}</span>
+                </button>
+              </form>
+            </div>
+          )}
+
+          {tab === 'forum' && (
+            <div className="space-y-4">
+              {/* Pre-match facts & probable lineups */}
+              <div
+                className="rounded-xl border p-3.5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    Maç Öncesi Özeti & Muhtemel Kadrolar
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Önceki maç kadrolarına göre
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg border p-2.5 space-y-1" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="font-bold" style={{ color: match.home.primaryColor }}>
+                      {match.home.name} · Muhtemel 11
+                    </div>
+                    <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {(detail?.homeRoster ?? []).filter((p) => p.starter).length > 0
+                        ? (detail?.homeRoster ?? [])
+                            .filter((p) => p.starter)
+                            .slice(0, 11)
+                            .map((p) => p.shortName)
+                            .join(', ')
+                        : 'Önceki resmi kadro bilgisi henüz yayınlanmadı; maç saati yaklaştığında güncellenir.'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border p-2.5 space-y-1" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="font-bold" style={{ color: match.away.primaryColor }}>
+                      {match.away.name} · Muhtemel 11
+                    </div>
+                    <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {(detail?.awayRoster ?? []).filter((p) => p.starter).length > 0
+                        ? (detail?.awayRoster ?? [])
+                            .filter((p) => p.starter)
+                            .slice(0, 11)
+                            .map((p) => p.shortName)
+                            .join(', ')
+                        : 'Önceki resmi kadro bilgisi henüz yayınlanmadı; maç saati yaklaştığında güncellenir.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Forum prediction form */}
+              <form
+                onSubmit={handleSendForum}
+                className="rounded-xl border p-3.5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    Tahminini Paylaş (+10 Sadakat Puanı)
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {(['MS 1', 'MS X', 'MS 2', '2.5 Üst', '2.5 Alt', 'KG Var'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setForumPred(opt)}
+                        className="px-2 py-1 rounded border text-[11px] font-bold cursor-pointer"
+                        style={{
+                          backgroundColor: forumPred === opt ? 'var(--accent-brand)' : 'var(--bg-surface)',
+                          borderColor: forumPred === opt ? 'var(--accent-brand)' : 'var(--border-hairline)',
+                          color: forumPred === opt ? '#FFFFFF' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={forumScore}
+                    maxLength={10}
+                    onChange={(e) => setForumScore(e.target.value)}
+                    placeholder="Skor (örn. 2-1)"
+                    className="sm:w-28 px-3 py-2 rounded-lg border text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-red-500"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    value={forumComment}
+                    maxLength={320}
+                    onChange={(e) => setForumComment(e.target.value)}
+                    placeholder="Maç analizinizi ve tahmininizi yazın..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={forumSending}
+                    className="px-4 py-2 rounded-lg text-xs font-extrabold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {user ? 'Tahmini Gönder' : 'Giriş & Gönder'}
+                  </button>
+                </div>
+                {forumNotice && <div className="text-xs font-semibold text-emerald-500">{forumNotice}</div>}
+              </form>
+
+              {/* Community User Predictions Summary */}
+              {forumPosts.length > 0 && (
+                <div
+                  className="rounded-xl border p-3.5 space-y-2"
+                  style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="flex items-center justify-between text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    <span>Kullanıcı Tahminleri Özeti</span>
+                    <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {forumPosts.length} tahmin
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(['MS 1', 'MS X', 'MS 2', '2.5 Üst', '2.5 Alt', 'KG Var'] as const).map((key) => {
+                      const count = forumPosts.filter((p) => p.prediction === key).length;
+                      if (count === 0) return null;
+                      const pct = Math.round((count / forumPosts.length) * 100);
+                      return (
+                        <div
+                          key={key}
+                          className="rounded-lg border px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1.5"
+                          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                        >
+                          <span style={{ color: 'var(--text-primary)' }}>{key}</span>
+                          <span className="font-mono-tabular text-red-600 dark:text-red-400">%{pct}</span>
+                          <span className="font-mono-tabular" style={{ color: 'var(--text-muted)' }}>({count})</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Forum Posts */}
+              <div className="space-y-2.5">
+                {forumPosts.length === 0 ? (
+                  <div className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Bu maç için henüz forum tahmini paylaşılmadı. İlk analizi sen yap!
+                  </div>
+                ) : (
+                  forumPosts.map((post) => (
+                    <div
+                      key={post.id}
+                      className="rounded-xl border p-3.5 space-y-2 text-xs"
+                      style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {post.avatarDataUrl ? (
+                            <img
+                              src={post.avatarDataUrl}
+                              alt={post.username}
+                              className="w-5 h-5 rounded-full object-cover shrink-0 border border-black/10"
+                            />
+                          ) : (
+                            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: post.color }} />
+                          )}
+                          <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                            @{post.username}
+                          </span>
+                          {post.isPremium && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-amber-500">
+                              <Crown className="w-3 h-3" aria-hidden="true" />
+                              Premium
+                            </span>
+                          )}
+                          <span style={{ color: 'var(--text-muted)' }}>·</span>
+                          <span className="font-extrabold text-emerald-500">{post.prediction}</span>
+                          {post.scoreGuess && (
+                            <span className="font-mono-tabular font-bold" style={{ color: 'var(--text-secondary)' }}>
+                              ({post.scoreGuess})
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleLikePost(post.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer hover:text-red-500"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <ThumbsUp className="w-3 h-3" />
+                          <span className="font-mono-tabular">{post.likes}</span>
+                        </button>
+                      </div>
+                      <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {post.comment}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           {tab === 'info' && (
             <div className="space-y-3 text-sm">
+              {/* Weather Card */}
+              <div className="flex items-center gap-3 p-3.5 rounded-xl border" style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}>
+                <CloudSun className="w-5 h-5 shrink-0 text-amber-500" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>Stadyum Hava Durumu</div>
+                  {detail?.weather ? (
+                    <div className="font-bold flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular text-base">{detail.weather.tempC}°C</span>
+                      <span>· {detail.weather.conditionTr}</span>
+                      {detail.weather.windKmh !== undefined && (
+                        <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>
+                          Rüzgar {detail.weather.windKmh} km/s
+                        </span>
+                      )}
+                      {detail.weather.humidityPct !== undefined && (
+                        <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>
+                          Nem %{detail.weather.humidityPct}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {(detail?.city ?? match.city) ? `${detail?.city ?? match.city} için anlık hava durumu alınamadı.` : 'Maç şehri bilgisi henüz paylaşılmadı.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Manager Change Status */}
+              {detail?.managers && detail.managers.length > 0 && (
+                <div className="p-3.5 rounded-xl border space-y-2" style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}>
+                  <div className="flex items-center gap-2 text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <Briefcase className="w-4 h-4 text-red-500" />
+                    <span>Teknik Direktör Durumu</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    {detail.managers.map((m) => (
+                      <div
+                        key={m.teamSide}
+                        className="p-2.5 rounded-lg border space-y-0.5"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {m.teamName} · {m.coachName}
+                        </div>
+                        <div
+                          className={`text-[11px] font-semibold ${m.recentlyChanged ? 'text-amber-500' : ''}`}
+                          style={m.recentlyChanged ? undefined : { color: 'var(--text-muted)' }}
+                        >
+                          {m.noteTr}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Injuries & Suspensions */}
+              <div className="p-3.5 rounded-xl border space-y-2" style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}>
+                <div className="flex items-center gap-2 text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  <UserX className="w-4 h-4 text-red-500" />
+                  <span>Sakatlık & Cezalı Raporu</span>
+                </div>
+                {detail?.injuries && detail.injuries.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {detail.injuries.map((inj, i) => (
+                      <div
+                        key={`${inj.player}-${i}`}
+                        className="p-2.5 rounded-lg border flex items-center justify-between gap-2"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {inj.player}
+                          </div>
+                          <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {inj.teamSide === 'home' ? match.home.shortName : match.away.shortName} · {inj.detail}
+                          </div>
+                        </div>
+                        <span className="text-[10.5px] font-extrabold text-red-500 shrink-0">
+                          {inj.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Resmi veri akışında bu maç için bildirilen sakat veya cezalı oyuncu bulunmuyor.
+                  </div>
+                )}
+              </div>
+
               {(detail?.venue || match.venue) && (
                 <div className="flex items-center gap-3 p-3 rounded-lg border" style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}>
                   <MapPin className="w-4 h-4 shrink-0" style={{ color: 'var(--text-muted)' }} />

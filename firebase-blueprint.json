@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private GoleBak user account profile, favorites, and synced display preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address (PII, owner-only read).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "username": {
+          "type": "string",
+          "description": "Public handle used in GoleBak chat, forum, and arena.",
+          "minLength": 3,
+          "maxLength": 24
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "favoriteColor": {
+          "type": "string",
+          "description": "Hex color chosen for profile badge.",
+          "minLength": 4,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "favoriteMatches": {
+          "type": "array",
+          "description": "Bounded list of starred match IDs (max 50)."
+        },
+        "favoriteLeagues": {
+          "type": "array",
+          "description": "Bounded list of starred league keys (max 30)."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light", "pitch", "slate"],
+          "maxLength": 16
+        },
+        "lang": {
+          "type": "string",
+          "enum": ["tr", "en"],
+          "maxLength": 4
+        },
+        "fontFamily": {
+          "type": "string",
+          "enum": ["jakarta", "barlow", "system", "mono"],
+          "maxLength": 16
+        },
+        "oddsCountry": {
+          "type": "string",
+          "enum": ["tr", "uk", "eu", "us"],
+          "maxLength": 4
+        },
+        "soundEnabled": {
+          "type": "boolean"
+        },
+        "showDangerAlerts": {
+          "type": "boolean"
+        },
+        "showBettingBulletin": {
+          "type": "boolean"
+        },
+        "brightness": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "username",
+        "displayName",
+        "favoriteColor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedCouponDoc": {
+      "title": "SavedCouponDoc",
+      "description": "Compact saved coupon summary stored per user for cross-device sync.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 8,
+          "pattern": "^[0-9]{8}$"
+        },
+        "riskMode": {
+          "type": "string",
+          "enum": ["banko", "riskli", "surpriz", "bonus"],
+          "maxLength": 16
+        },
+        "stake": {
+          "type": "number"
+        },
+        "totalOdds": {
+          "type": "number"
+        },
+        "avgConfidence": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateStr",
+        "riskMode",
+        "stake",
+        "totalOdds",
+        "avgConfidence",
+        "itemCount",
+        "summary",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-only user profile containing verified email (PII), favorites, and synced GoleBak preferences."
+    },
+    "/users/{userId}/savedCoupons/{couponId}": {
+      "schema": {
+        "$ref": "#/entities/SavedCouponDoc"
+      },
+      "description": "User-scoped saved coupon summaries linked to the parent user document."
+    }
+  }
+}

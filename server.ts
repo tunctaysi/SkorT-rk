@@ -1,6 +1,8 @@
+import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import { GoogleGenAI } from '@google/genai';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +96,7 @@ const LEAGUES: Record<SportKey, LeagueConfig[]> = {
     // Türkiye
     { sport: 'soccer', slug: 'tur.1', name: 'Süper Lig', country: 'Türkiye', countryCode: 'TR', region: 'Türkiye', priority: 1 },
     { sport: 'soccer', slug: 'tur.2', name: 'TFF 1. Lig', country: 'Türkiye', countryCode: 'TR', region: 'Türkiye', priority: 2 },
+    { sport: 'soccer', slug: 'tur.cup', name: 'Ziraat Türkiye Kupası', country: 'Türkiye', countryCode: 'TR', region: 'Kupalar', isCup: true, priority: 1.5 },
 
     // Avrupa & Uluslararası Kupalar
     { sport: 'soccer', slug: 'uefa.champions', name: 'Şampiyonlar Ligi', country: 'Avrupa', countryCode: 'EU', region: 'Kupalar', isCup: true, priority: 3 },
@@ -1227,12 +1230,139 @@ function parseClockSeconds(rawClock: unknown, displayClock: string): number {
   return 0;
 }
 
+const TEAM_NAME_NORMALIZATION_RULES: Array<[RegExp, string]> = [
+  [/\bGoztepe(\s+Izmir)?\b/gi, 'Göztepe'],
+  [/\bBesiktas(\s+JK)?\b/gi, 'Beşiktaş'],
+  [/\bFenerbahce(\s+SK)?\b/gi, 'Fenerbahçe'],
+  [/\bGalatasaray(\s+SK)?\b/gi, 'Galatasaray'],
+  [/\b(Istanbul\s+)?Basaksehir(\s+FK)?\b/gi, 'Başakşehir'],
+  [/\bEyupspor\b/gi, 'Eyüpspor'],
+  [/\bKasimpasa(\s+SK)?\b/gi, 'Kasımpaşa'],
+  [/\bCaykur\s+Rizespor\b/gi, 'Çaykur Rizespor'],
+  [/\bRizespor\b/gi, 'Çaykur Rizespor'],
+  [/\b(MKE\s+)?Ankaragucu\b/gi, 'MKE Ankaragücü'],
+  [/\bGenclerbirligi(\s+SK)?\b/gi, 'Gençlerbirliği'],
+  [/\b(Fatih\s+)?Karagumruk(\s+SK)?\b/gi, 'Fatih Karagümrük'],
+  [/\bUmraniyespor\b/gi, 'Ümraniyespor'],
+  [/\bIstanbulspor\b/gi, 'İstanbulspor'],
+  [/\bBandirmaspor\b/gi, 'Bandırmaspor'],
+  [/\bCorum(\s+FK)?\b/gi, 'Çorum FK'],
+  [/\bIgdir(\s+FK)?\b/gi, 'Iğdır FK'],
+  [/\bKeciorengucu\b/gi, 'Keçiörengücü'],
+  [/\bSanliurfaspor\b/gi, 'Şanlıurfaspor'],
+  [/\bAltinordu\b/gi, 'Altınordu'],
+  [/\bEskisehirspor\b/gi, 'Eskişehirspor'],
+  [/\bBodrum(\s+FK)?\b/gi, 'Bodrum FK'],
+  [/\bGaziantep(\s+FK)?\b/gi, 'Gaziantep FK'],
+  [/\bErzurumspor(\s+FK)?\b/gi, 'Erzurumspor FK'],
+  [/\bDemir\s+Grup\s+Sivasspor\b/gi, 'Sivasspor'],
+  [/\bTümosan\s+Konyaspor\b/gi, 'Konyaspor'],
+  [/\bAtakas\s+Hatayspor\b/gi, 'Hatayspor'],
+  [/\bIstanbul\b/gi, 'İstanbul'],
+  [/\bTurkiye\b/gi, 'Türkiye'],
+  [/\bIzmir\b/gi, 'İzmir'],
+  [/\bDiyarbakir\b/gi, 'Diyarbakır'],
+  [/\bKirklareli\b/gi, 'Kırklareli'],
+  [/\bBalikesir\b/gi, 'Balıkesir'],
+  [/\bCankiri\b/gi, 'Çankırı'],
+  [/\bCanakkale\b/gi, 'Çanakkale'],
+  [/\bUsak\b/gi, 'Uşak'],
+  [/\bMugla\b/gi, 'Muğla'],
+  [/\bBayern\s+Munich\b/gi, 'Bayern Münih'],
+  [/\bAtletico\s+Madrid\b/gi, 'Atlético Madrid'],
+  [/\bAtletico\b/gi, 'Atlético'],
+  [/\bTurkiye\s+Milli\b/gi, 'Türkiye Milli'],
+  [/\bTurkey\b/gi, 'Türkiye'],
+  [/\bAC\s+Milan\b/gi, 'Milan'],
+  [/\bInter\s+Milan\b/gi, 'Inter'],
+  [/\bParis\s+Saint-Germain\b/gi, 'PSG'],
+  [/\bBorussia\s+Monchengladbach\b/gi, 'Borussia Mönchengladbach'],
+  [/\bFC\s+Cologne\b/gi, 'Köln'],
+  [/\b1\.\s*FC\s+Cologne\b/gi, 'Köln'],
+  [/\bFC\s+Koln\b/gi, 'Köln'],
+  [/\bFenerbahce\s+Beko\b/gi, 'Fenerbahçe Beko'],
+  [/\bAnadolu\s+Efes\s+SK\b/gi, 'Anadolu Efes'],
+  [/\bBesiktas\s+Fibabanka\b/gi, 'Beşiktaş'],
+  [/\bGalatasaray\s+Ekmas\b/gi, 'Galatasaray'],
+  [/\bPinar\s+Karsiyaka\b/gi, 'Pınar Karşıyaka'],
+  [/\bKarsiyaka\b/gi, 'Karşıyaka'],
+  [/\bTurk\s+Telekom\b/gi, 'Türk Telekom'],
+  [/\bDarussafaka\b/gi, 'Darüşşafaka'],
+  [/\bTofas\b/gi, 'Tofaş'],
+  [/\bBursaspor\s+Info\b/gi, 'Bursaspor'],
+];
+
 function cleanTeamDisplayName(raw: unknown, fallback: string): string {
-  const cleaned = String(raw ?? fallback).replace(/^[@\s]+/, '').trim();
+  let cleaned = String(raw ?? fallback).replace(/^[@\s]+/, '').trim();
+  if (!cleaned) return fallback;
+  for (const [pattern, replacement] of TEAM_NAME_NORMALIZATION_RULES) {
+    cleaned = cleaned.replace(pattern, replacement);
+  }
+  // Avoid double prefixes like "Çaykur Çaykur Rizespor" or "MKE MKE Ankaragücü"
+  cleaned = cleaned
+    .replace(/\bÇaykur\s+Çaykur\s+Rizespor\b/gi, 'Çaykur Rizespor')
+    .replace(/\bMKE\s+MKE\s+Ankaragücü\b/gi, 'MKE Ankaragücü')
+    .replace(/\bFatih\s+Fatih\s+Karagümrük\b/gi, 'Fatih Karagümrük')
+    .replace(/\bFK\s+FK\b/gi, 'FK')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   return cleaned || fallback;
 }
 
-function mapCompetitor(comp: Record<string, unknown> | undefined) {
+const ESPN_LOGO_SPORT_FOLDER: Partial<Record<SportKey, string>> = {
+  soccer: 'soccer',
+  basketball: 'nba',
+  football: 'nfl',
+  hockey: 'nhl',
+  baseball: 'mlb',
+};
+
+function extractTeamLogo(
+  team: Record<string, unknown> | undefined,
+  sport?: SportKey,
+  fallbackId?: string
+): string | undefined {
+  const check = (val: unknown): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    let trimmed = val.trim();
+    if (/^http:\/\/[a-z0-9.-]*espncdn\.com\//i.test(trimmed)) {
+      trimmed = trimmed.replace(/^http:\/\//i, 'https://');
+    }
+    if (/^https:\/\/[a-z0-9.-]*espncdn\.com\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+    if (/^https:\/\/[a-z0-9.-]+\/[^\s"'<>]+\.(png|webp|svg|jpg|jpeg)(\?[^\s"'<>]*)?$/i.test(trimmed)) return trimmed;
+    return undefined;
+  };
+  if (team) {
+    const direct = check(team.logo);
+    if (direct) return direct;
+    if (Array.isArray(team.logos) && team.logos.length > 0) {
+      const logos = team.logos as Record<string, unknown>[];
+      const preferred = logos.find(
+        (item) => Array.isArray(item?.rel) && (item.rel as unknown[]).includes('default') && !(item.rel as unknown[]).includes('dark')
+      );
+      const preferredHref = check(preferred?.href);
+      if (preferredHref) return preferredHref;
+      for (const item of logos) {
+        const href = check(item?.href);
+        if (href) return href;
+      }
+    }
+    if (Array.isArray(team.images)) {
+      for (const item of team.images as Record<string, unknown>[]) {
+        const href = check(item?.href ?? item?.url);
+        if (href) return href;
+      }
+    }
+  }
+  const rawId = String(team?.id ?? fallbackId ?? '').trim();
+  const folder = sport ? ESPN_LOGO_SPORT_FOLDER[sport] : undefined;
+  if (folder && /^\d{1,8}$/.test(rawId)) {
+    return `https://a.espncdn.com/i/teamlogos/${folder}/500/${rawId}.png`;
+  }
+  return undefined;
+}
+
+function mapCompetitor(comp: Record<string, unknown> | undefined, sport?: SportKey) {
   const team = ((comp?.team ?? {}) as Record<string, unknown>);
   const name = cleanTeamDisplayName(team.displayName ?? team.name, 'Takım');
   const shortName = cleanTeamDisplayName(team.shortDisplayName ?? team.name, name);
@@ -1242,6 +1372,7 @@ function mapCompetitor(comp: Record<string, unknown> | undefined) {
   if (secondaryColor.toLowerCase() === primaryColor.toLowerCase()) {
     secondaryColor = '#F8FAFC';
   }
+  const logo = extractTeamLogo(team, sport);
   const rawScore = comp?.score !== undefined && comp?.score !== null ? String(comp.score) : '';
   const scoreNum = rawScore !== '' && !Number.isNaN(Number(rawScore)) ? Number(rawScore) : null;
   const records = Array.isArray(comp?.records) ? (comp.records as Record<string, unknown>[]) : [];
@@ -1254,6 +1385,7 @@ function mapCompetitor(comp: Record<string, unknown> | undefined) {
     abbreviation: buildAbbreviation(shortName, team.abbreviation),
     primaryColor,
     secondaryColor,
+    logo,
     score: rawScore,
     scoreNum,
     winner: comp?.winner === true,
@@ -1640,8 +1772,8 @@ function mapEspnEvent(event: Record<string, unknown>, leagueCfg: LeagueConfig, f
   const homeComp = competitors.find((c) => c.homeAway === 'home') ?? competitors[0];
   const awayComp = competitors.find((c) => c.homeAway === 'away') ?? competitors[1];
 
-  const home = mapCompetitor(homeComp);
-  const away = mapCompetitor(awayComp);
+  const home = mapCompetitor(homeComp, leagueCfg.sport);
+  const away = mapCompetitor(awayComp, leagueCfg.sport);
 
   const status = (event.status ?? comp.status ?? {}) as Record<string, unknown>;
   const statusType = (status.type ?? {}) as Record<string, unknown>;
@@ -1947,6 +2079,7 @@ function extractLeagueSlugFromEvent(event: Record<string, unknown>): string | nu
   if (sSlug.includes('copa-del-rey')) return 'esp.copa_del_rey';
   if (sSlug.includes('coppa-italia')) return 'ita.coppa_italia';
   if (sSlug.includes('dfb-pokal')) return 'ger.dfb_pokal';
+  if (sSlug.includes('turkish-cup') || sSlug.includes('turkey-cup') || sSlug.includes('ziraat') || sSlug.includes('turkiye')) return 'tur.cup';
   return null;
 }
 
@@ -2040,10 +2173,133 @@ async function enrichLiveSoccerQuickStats(matches: ReturnType<typeof mapEspnEven
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '100kb' }));
+  app.use(express.json({ limit: '500kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, time: Date.now() });
+  });
+
+  // Same-origin cached proxy for official ESPN team logos (works reliably in preview iframes & mobile networks)
+  const logoProxyCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
+  const logoMissCache = new Map<string, number>();
+  const logoInFlight = new Map<string, Promise<{ buf: Buffer; contentType: string } | null>>();
+  const LOGO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  const LOGO_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+  const LOGO_CACHE_MAX = 700;
+
+  const isAllowedEspnLogoUrl = (raw: string): URL | null => {
+    try {
+      const normalized = raw.replace(/^http:\/\//i, 'https://');
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'https:') return null;
+      if (!/^([a-z0-9-]+\.)*espncdn\.com$/i.test(parsed.hostname)) return null;
+      if (!/\/teamlogos\//i.test(parsed.pathname)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchEspnImage = async (targetUrl: string): Promise<{ buf: Buffer; contentType: string } | null> => {
+    const now = Date.now();
+    const cached = logoProxyCache.get(targetUrl);
+    if (cached && cached.expiresAt > now) {
+      return { buf: cached.buf, contentType: cached.contentType };
+    }
+    const missedUntil = logoMissCache.get(targetUrl);
+    if (missedUntil && missedUntil > now) return null;
+
+    const existing = logoInFlight.get(targetUrl);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const res = await fetch(targetUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; GoleBak/1.0)',
+            Accept: 'image/png,image/webp,image/svg+xml,image/*,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 403 || res.status === 410) {
+            logoMissCache.set(targetUrl, Date.now() + LOGO_MISS_TTL_MS);
+          }
+          return null;
+        }
+        const ct = String(res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        if (!ct.startsWith('image/')) {
+          logoMissCache.set(targetUrl, Date.now() + LOGO_MISS_TTL_MS);
+          return null;
+        }
+        const arr = await res.arrayBuffer();
+        if (arr.byteLength === 0 || arr.byteLength > 2 * 1024 * 1024) return null;
+        const entry = { buf: Buffer.from(arr), contentType: ct, expiresAt: Date.now() + LOGO_CACHE_TTL_MS };
+        if (logoProxyCache.size >= LOGO_CACHE_MAX) {
+          const oldestKey = logoProxyCache.keys().next().value;
+          if (oldestKey) logoProxyCache.delete(oldestKey);
+        }
+        logoProxyCache.set(targetUrl, entry);
+        return { buf: entry.buf, contentType: entry.contentType };
+      } catch {
+        return null;
+      } finally {
+        logoInFlight.delete(targetUrl);
+      }
+    })();
+
+    logoInFlight.set(targetUrl, promise);
+    return promise;
+  };
+
+  app.get('/api/team-logo', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url ?? '').trim();
+    const sportRaw = String(req.query.sport ?? '').trim().toLowerCase();
+    const idRaw = String(req.query.id ?? '').trim();
+    const wantDark = String(req.query.theme ?? '').toLowerCase() === 'dark';
+
+    let baseUrl: URL | null = null;
+    if (rawUrl) {
+      baseUrl = isAllowedEspnLogoUrl(rawUrl);
+    } else if (idRaw && /^[a-z0-9_-]{1,12}$/i.test(idRaw)) {
+      const folder = ESPN_LOGO_SPORT_FOLDER[sportRaw as SportKey] ?? 'soccer';
+      baseUrl = isAllowedEspnLogoUrl(`https://a.espncdn.com/i/teamlogos/${folder}/500/${idRaw}.png`);
+    }
+
+    if (!baseUrl) {
+      res.status(400).end();
+      return;
+    }
+
+    const candidates: string[] = [];
+    const baseHref = baseUrl.toString();
+
+    if (wantDark && /\/500\//.test(baseHref)) {
+      candidates.push(baseHref.replace('/500/', '/500-dark/'));
+    }
+    candidates.push(baseHref);
+    if (/\/500-dark\//.test(baseHref)) {
+      candidates.push(baseHref.replace('/500-dark/', '/500/'));
+    }
+    if (/\/500\/scoreboard\//.test(baseHref)) {
+      candidates.push(baseHref.replace('/500/scoreboard/', '/500/'));
+    }
+
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      const img = await fetchEspnImage(candidate);
+      if (img) {
+        res.setHeader('Content-Type', img.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.send(img.buf);
+        return;
+      }
+    }
+
+    res.status(404).end();
   });
 
   app.get('/api/leagues', (_req: Request, res: Response) => {
@@ -2081,7 +2337,7 @@ async function createServer() {
 
     // 2) Also poll top major leagues directly so nothing is ever missed
     const majorSoccerSlugs = new Set([
-      'tur.1', 'tur.2', 'uefa.champions', 'uefa.europa', 'uefa.europa.conf',
+      'tur.1', 'tur.2', 'tur.cup', 'uefa.champions', 'uefa.europa', 'uefa.europa.conf',
       'eng.1', 'eng.2', 'eng.fa', 'eng.league_cup',
       'esp.1', 'esp.2', 'esp.copa_del_rey',
       'ita.1', 'ita.coppa_italia',
@@ -2166,6 +2422,7 @@ async function createServer() {
     const FLAGSHIP_SOCCER_SLUGS = new Set([
       'tur.1',
       'tur.2',
+      'tur.cup',
       'uefa.champions',
       'uefa.europa',
       'uefa.europa.conf',
@@ -2269,6 +2526,8 @@ async function createServer() {
     res.json(payload);
   });
 
+
+
   // Player Search Endpoint (zero logo URLs, club color emblems only)
   app.get('/api/players', async (req: Request, res: Response) => {
     const queryRaw = String(req.query.q ?? '').trim();
@@ -2324,6 +2583,12 @@ async function createServer() {
           clubAbbr: buildAbbreviation(clubName, coreTeam.abbreviation),
           clubPrimaryColor: primaryColor,
           clubSecondaryColor: secondaryColor,
+          clubLogo: extractTeamLogo(
+            coreTeam,
+            VALID_SPORTS.has(String(it.sport ?? 'soccer').toLowerCase())
+              ? (String(it.sport ?? 'soccer').toLowerCase() as SportKey)
+              : 'soccer'
+          ),
           country: translateCountryName(String(cit.alternateName ?? cit.country ?? '')),
           active: it.isActive !== false && it.isRetired !== true,
         };
@@ -2337,6 +2602,432 @@ async function createServer() {
       res.json(payload);
     } catch {
       res.status(502).json({ error: 'Oyuncu araması şu anda yapılamıyor.', players: [] });
+    }
+  });
+
+  // Team Search & Schedule Endpoints (shows previous results and upcoming fixtures for ANY team)
+  const teamSearchCache = new Map<string, CacheEntry<unknown>>();
+  const teamScheduleCache = new Map<string, CacheEntry<unknown>>();
+  const TEAM_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  app.get('/api/teams/search', async (req: Request, res: Response) => {
+    const queryRaw = String(req.query.q ?? '').trim();
+    if (queryRaw.length < 2 || queryRaw.length > 60) {
+      res.json({ teams: [] });
+      return;
+    }
+
+    const cacheKey = queryRaw.toLowerCase();
+    const now = Date.now();
+    const cached = teamSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      const url = `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(queryRaw)}&limit=20&type=team`;
+      const json = await fetchJsonWithTimeout(url, 7000);
+      const items = Array.isArray(json.items) ? (json.items as Record<string, unknown>[]) : [];
+
+      const teams = items
+        .map((it) => {
+          const id = String(it.id ?? '').trim();
+          const name = String(it.displayName ?? it.name ?? '').trim();
+          if (!id || !name) return null;
+          const sportRaw = String(it.sport ?? 'soccer').toLowerCase();
+          const sport: SportKey = VALID_SPORTS.has(sportRaw) ? (sportRaw as SportKey) : 'soccer';
+          const league = String(it.league ?? '').trim().toLowerCase() || (sport === 'soccer' ? 'tur.1' : '');
+          if (!league) return null;
+          const fallback = hashColorsFromName(name);
+          const primaryColor = sanitizeHex(it.color, fallback.primary);
+          let secondaryColor = sanitizeHex(it.alternateColor, fallback.secondary);
+          if (secondaryColor.toLowerCase() === primaryColor.toLowerCase()) {
+            secondaryColor = '#F8FAFC';
+          }
+          const leagueCfg = LEAGUE_LOOKUP.get(`${sport}:${league}`);
+          const leagueName =
+            leagueCfg?.name ??
+            translateLeagueDisplayName(String(it.leagueDisplayName ?? league), league);
+
+          return {
+            id,
+            name: cleanTeamDisplayName(name, name),
+            shortName: cleanTeamDisplayName(it.shortDisplayName ?? name, name),
+            abbreviation: buildAbbreviation(name, it.abbreviation),
+            sport,
+            league,
+            leagueName,
+            primaryColor,
+            secondaryColor,
+            logo: extractTeamLogo(it, sport, id),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .slice(0, 12);
+
+      const payload = { teams };
+      teamSearchCache.set(cacheKey, { data: payload, expiresAt: now + TEAM_CACHE_TTL_MS });
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Takım araması şu anda yapılamıyor.', teams: [] });
+    }
+  });
+
+  app.get('/api/teams/:sport/:league/:teamId/schedule', async (req: Request, res: Response) => {
+    const sportRaw = String(req.params.sport ?? 'soccer').toLowerCase();
+    const league = String(req.params.league ?? '').toLowerCase();
+    const teamId = String(req.params.teamId ?? '').replace(/[^a-zA-Z0-9._-]/g, '');
+
+    if (
+      !VALID_SPORTS.has(sportRaw) ||
+      !/^[a-z0-9._-]{2,45}$/i.test(league) ||
+      league.includes('..') ||
+      !/^[0-9a-z_-]{1,24}$/i.test(teamId)
+    ) {
+      res.status(400).json({ error: 'Geçersiz takım parametresi.' });
+      return;
+    }
+
+    const sport = sportRaw as SportKey;
+    const cacheKey = `${sport}:${league}:${teamId}`;
+    const now = Date.now();
+    const cached = teamScheduleCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      const scheduleUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule`;
+      const rosterUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/roster`;
+      const standingsUrl = `https://site.api.espn.com/apis/v2/sports/${sport}/${league}/standings`;
+      const newsUrl = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/news?team=${encodeURIComponent(teamId)}&limit=8`;
+
+      const [scheduleRes, rosterRes, standingsRes, newsRes] = await Promise.allSettled([
+        fetchJsonWithTimeout(scheduleUrl, 8000),
+        fetchJsonWithTimeout(rosterUrl, 6000),
+        fetchJsonWithTimeout(standingsUrl, 6500),
+        fetchJsonWithTimeout(newsUrl, 5500),
+      ]);
+
+      if (scheduleRes.status !== 'fulfilled') {
+        throw scheduleRes.reason;
+      }
+
+      const json = scheduleRes.value;
+      const teamObj = (json.team ?? {}) as Record<string, unknown>;
+      const tName = cleanTeamDisplayName(teamObj.displayName ?? teamObj.name, 'Takım');
+      const fallback = hashColorsFromName(tName);
+      const primaryColor = sanitizeHex(teamObj.color, fallback.primary);
+      let secondaryColor = sanitizeHex(teamObj.alternateColor, fallback.secondary);
+      if (secondaryColor.toLowerCase() === primaryColor.toLowerCase()) {
+        secondaryColor = '#F8FAFC';
+      }
+
+      const leagueCfg = LEAGUE_LOOKUP.get(`${sport}:${league}`);
+      const leagueName =
+        leagueCfg?.name ??
+        translateLeagueDisplayName(String(((json.season ?? {}) as Record<string, unknown>).displayName ?? league), league);
+
+      const eventsRaw = Array.isArray(json.events)
+        ? (json.events as Record<string, unknown>[])
+        : [];
+
+      const previousMatches: Array<Record<string, unknown>> = [];
+      const upcomingMatches: Array<Record<string, unknown>> = [];
+
+      for (const ev of eventsRaw) {
+        const comps = Array.isArray(ev.competitions)
+          ? (ev.competitions as Record<string, unknown>[])
+          : [];
+        const comp = comps[0] ?? {};
+        const competitors = Array.isArray(comp.competitors)
+          ? (comp.competitors as Record<string, unknown>[])
+          : [];
+        const home = competitors.find((c) => c.homeAway === 'home') ?? competitors[0];
+        const away = competitors.find((c) => c.homeAway === 'away') ?? competitors[1];
+        if (!home || !away) continue;
+
+        const homeTeam = (home.team ?? {}) as Record<string, unknown>;
+        const awayTeam = (away.team ?? {}) as Record<string, unknown>;
+        const hName = cleanTeamDisplayName(homeTeam.displayName ?? homeTeam.name, 'Ev Sahibi');
+        const aName = cleanTeamDisplayName(awayTeam.displayName ?? awayTeam.name, 'Deplasman');
+        const hColor = sanitizeHex(homeTeam.color, hashColorsFromName(hName).primary);
+        const aColor = sanitizeHex(awayTeam.color, hashColorsFromName(aName).primary);
+
+        const statusObj = ((comp.status ?? {}) as Record<string, unknown>);
+        const statusType = ((statusObj.type ?? {}) as Record<string, unknown>);
+        const stateRaw = String(statusType.state ?? 'pre');
+        const state: 'pre' | 'in' | 'post' =
+          stateRaw === 'in' || stateRaw === 'post' ? stateRaw : 'pre';
+
+        const parseScore = (val: unknown): string | null => {
+          if (val === undefined || val === null) return null;
+          if (typeof val === 'object') {
+            const obj = val as Record<string, unknown>;
+            const s = obj.displayValue ?? obj.value;
+            return s !== undefined && s !== null ? String(s) : null;
+          }
+          return String(val);
+        };
+
+        const hScore = parseScore(home.score);
+        const aScore = parseScore(away.score);
+        const isHome = String(homeTeam.id ?? '') === teamId;
+
+        let result: 'W' | 'D' | 'L' | undefined;
+        if (state === 'post' && hScore !== null && aScore !== null) {
+          const hn = parseFloat(hScore);
+          const an = parseFloat(aScore);
+          if (Number.isFinite(hn) && Number.isFinite(an)) {
+            if (hn === an) result = 'D';
+            else if ((isHome && hn > an) || (!isHome && an > hn)) result = 'W';
+            else result = 'L';
+          }
+        }
+
+        const evSeason = (ev.league ?? {}) as Record<string, unknown>;
+        const matchLeagueName = translateLeagueDisplayName(
+          String(evSeason.name ?? leagueName),
+          String(evSeason.slug ?? league)
+        );
+
+        const row = {
+          id: String(ev.id ?? ''),
+          date: String(ev.date ?? ''),
+          leagueName: matchLeagueName,
+          homeName: hName,
+          awayName: aName,
+          homeAbbr: buildAbbreviation(hName, homeTeam.abbreviation),
+          awayAbbr: buildAbbreviation(aName, awayTeam.abbreviation),
+          homeColor: hColor,
+          awayColor: aColor,
+          homeLogo: extractTeamLogo(homeTeam, sport),
+          awayLogo: extractTeamLogo(awayTeam, sport),
+          homeScore: state === 'pre' ? null : hScore,
+          awayScore: state === 'pre' ? null : aScore,
+          state,
+          statusText: state === 'post' ? 'MS' : state === 'in' ? 'Canlı' : 'Planlı',
+          isHome,
+          result,
+        };
+
+        if (state === 'post') previousMatches.push(row);
+        else upcomingMatches.push(row);
+      }
+
+      previousMatches.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      upcomingMatches.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+      // Extract squad, coach, and formation if available
+      let coachName: string | undefined;
+      let formation: string | undefined;
+      const squad: Array<{ id: string; name: string; jersey: string; position: string; age?: number }> = [];
+
+      if (rosterRes.status === 'fulfilled') {
+        const rJson = rosterRes.value;
+        const coaches = Array.isArray(rJson.coach) ? (rJson.coach as Record<string, unknown>[]) : [];
+        if (coaches.length > 0) {
+          const c = coaches[0];
+          const cName = String(c.displayName ?? `${c.firstName ?? ''} ${c.lastName ?? ''}`).trim();
+          if (cName) coachName = cName;
+        }
+        const rTeam = (rJson.team ?? {}) as Record<string, unknown>;
+        if (typeof rTeam.formation === 'string' && rTeam.formation.trim()) {
+          formation = rTeam.formation.trim();
+        }
+        const posTranslate = (p: string): string => {
+          const low = p.toLowerCase();
+          if (low.includes('goalkeeper') || low === 'gk' || low === 'g') return 'Kaleci';
+          if (low.includes('defender') || low === 'df' || low === 'd') return 'Defans';
+          if (low.includes('midfield') || low === 'mf' || low === 'm') return 'Orta Saha';
+          if (low.includes('forward') || low.includes('striker') || low === 'fw' || low === 'f') return 'Forvet';
+          if (low.includes('guard')) return 'Guard';
+          if (low.includes('center')) return 'Pivot';
+          return p || 'Oyuncu';
+        };
+        const athletesRaw = Array.isArray(rJson.athletes) ? (rJson.athletes as Record<string, unknown>[]) : [];
+        for (const item of athletesRaw) {
+          const nested = Array.isArray(item.items) ? (item.items as Record<string, unknown>[]) : null;
+          const groupPos = String(item.position ?? '');
+          const list = nested ?? [item];
+          for (const a of list) {
+            const pName = String(a.displayName ?? a.fullName ?? a.shortName ?? '').trim();
+            if (!pName) continue;
+            const posObj = (a.position ?? {}) as Record<string, unknown>;
+            const rawPos = String(posObj.displayName ?? posObj.name ?? posObj.abbreviation ?? groupPos);
+            const ageVal = typeof a.age === 'number' && Number.isFinite(a.age) ? Math.round(a.age) : undefined;
+            squad.push({
+              id: String(a.id ?? pName),
+              name: pName,
+              jersey: a.jersey !== undefined ? String(a.jersey) : '-',
+              position: posTranslate(rawPos),
+              age: ageVal,
+            });
+          }
+        }
+      }
+
+      if (!coachName && Array.isArray(teamObj.coaches) && teamObj.coaches.length > 0) {
+        const c = teamObj.coaches[0] as Record<string, unknown>;
+        const cName = String(c.displayName ?? `${c.firstName ?? ''} ${c.lastName ?? ''}`).trim();
+        if (cName) coachName = cName;
+      }
+
+      // Extract standings table, team rank, and points per game (PPG)
+      let standings: Array<Record<string, unknown>> = [];
+      let leagueRank: number | undefined;
+      let pointsPerGame: number | undefined;
+
+      if (standingsRes.status === 'fulfilled') {
+        const sJson = standingsRes.value;
+        const children = Array.isArray(sJson.children) ? (sJson.children as Record<string, unknown>[]) : [];
+        const rawGroups = children.length > 0 ? children : [sJson];
+        for (const g of rawGroups) {
+          const stObj = (g.standings ?? {}) as Record<string, unknown>;
+          const entriesRaw = Array.isArray(stObj.entries) ? (stObj.entries as Record<string, unknown>[]) : [];
+          const mapped = entriesRaw.map((entry, idx) => {
+            const tm = (entry.team ?? {}) as Record<string, unknown>;
+            const tmName = cleanTeamDisplayName(tm.displayName ?? tm.name, `Takım ${idx + 1}`);
+            const fb = hashColorsFromName(tmName);
+            const pc = sanitizeHex(tm.color, fb.primary);
+            let sc = sanitizeHex(tm.alternateColor, fb.secondary);
+            if (sc.toLowerCase() === pc.toLowerCase()) sc = '#F8FAFC';
+            const statsArr = Array.isArray(entry.stats) ? (entry.stats as Record<string, unknown>[]) : [];
+            const getNum = (statName: string, def = 0): number => {
+              const found = statsArr.find((st) => String(st.name ?? '').toLowerCase() === statName.toLowerCase());
+              if (!found) return def;
+              const v = typeof found.value === 'number' ? found.value : parseFloat(String(found.value ?? def));
+              return Number.isFinite(v) ? v : def;
+            };
+            const wins = Math.round(getNum('wins'));
+            const draws = Math.round(getNum('ties'));
+            const losses = Math.round(getNum('losses'));
+            const played = Math.round(getNum('gamesPlayed', wins + draws + losses));
+            const goalsFor = Math.round(getNum('pointsFor'));
+            const goalsAgainst = Math.round(getNum('pointsAgainst'));
+            const goalDiff = Math.round(getNum('pointDifferential', goalsFor - goalsAgainst));
+            const points = Math.round(getNum('points', wins * 3 + draws));
+            const rawRank = getNum('rank', getNum('playoffSeed', idx + 1));
+            const note = (entry.note ?? {}) as Record<string, unknown>;
+            return {
+              rank: rawRank > 0 ? Math.round(rawRank) : idx + 1,
+              teamId: String(tm.id ?? tmName),
+              teamName: tmName,
+              abbreviation: buildAbbreviation(String(tm.shortDisplayName ?? tmName), tm.abbreviation),
+              primaryColor: pc,
+              secondaryColor: sc,
+              logo: extractTeamLogo(tm, sport),
+              played,
+              wins,
+              draws,
+              losses,
+              goalsFor,
+              goalsAgainst,
+              goalDiff,
+              points,
+              noteColor: note.color ? sanitizeHex(note.color, '#64748B') : undefined,
+              noteLabel: note.description ? translateStandingNote(String(note.description)) : undefined,
+            };
+          });
+          mapped.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.points - a.points));
+          const foundTeam = mapped.find(
+            (e) => e.teamId === teamId || e.teamName.toLowerCase() === tName.toLowerCase()
+          );
+          if (foundTeam) {
+            standings = mapped;
+            leagueRank = foundTeam.rank;
+            if (foundTeam.played > 0) {
+              pointsPerGame = Math.round((foundTeam.points / foundTeam.played) * 100) / 100;
+            }
+            break;
+          }
+          if (standings.length === 0 && mapped.length > 0) {
+            standings = mapped;
+          }
+        }
+      }
+
+      // Fallback PPG from recent completed matches if standings unavailable
+      if (pointsPerGame === undefined && previousMatches.length > 0) {
+        let pts = 0;
+        for (const m of previousMatches) {
+          if (m.result === 'W') pts += 3;
+          else if (m.result === 'D') pts += 1;
+        }
+        pointsPerGame = Math.round((pts / previousMatches.length) * 100) / 100;
+      }
+
+      // Default tactical formation estimate when upstream does not provide one for soccer
+      if (!formation && sport === 'soccer') {
+        const defs = squad.filter((p) => p.position === 'Defans').length;
+        const mids = squad.filter((p) => p.position === 'Orta Saha').length;
+        const fwds = squad.filter((p) => p.position === 'Forvet').length;
+        if (defs >= 3 && mids >= 3 && fwds >= 1) {
+          formation = fwds >= 3 ? '4-3-3' : defs >= 5 ? '3-4-2-1' : '4-2-3-1';
+        }
+      }
+
+      // Extract real team news when available
+      const news: Array<{ id: string; title: string; summary: string; dateLabel: string; source: string }> = [];
+      if (newsRes.status === 'fulfilled') {
+        const articles = Array.isArray(newsRes.value.articles)
+          ? (newsRes.value.articles as Record<string, unknown>[])
+          : [];
+        for (const a of articles.slice(0, 6)) {
+          const title = String(a.headline ?? a.title ?? '').trim();
+          const summary = String(a.description ?? '').trim();
+          if (!title) continue;
+          const pub = a.published ? String(a.published) : '';
+          let dateLabel = 'Güncel';
+          if (pub) {
+            try {
+              dateLabel = new Date(pub).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
+            } catch {
+              dateLabel = 'Güncel';
+            }
+          }
+          news.push({
+            id: String(a.dataSourceIdentifier ?? a.id ?? title).slice(0, 48),
+            title,
+            summary: summary || 'Takım gündeminden güncel gelişme.',
+            dateLabel,
+            source: 'Spor Basını',
+          });
+        }
+      }
+
+      const payload = {
+        team: {
+          id: teamId,
+          name: tName,
+          shortName: cleanTeamDisplayName(teamObj.shortDisplayName ?? tName, tName),
+          abbreviation: buildAbbreviation(tName, teamObj.abbreviation),
+          sport,
+          league,
+          leagueName,
+          primaryColor,
+          secondaryColor,
+          logo: extractTeamLogo(teamObj, sport, teamId),
+        },
+        recordSummary: teamObj.recordSummary ? String(teamObj.recordSummary) : undefined,
+        standingSummary: teamObj.standingSummary ? String(teamObj.standingSummary) : undefined,
+        coachName,
+        formation,
+        pointsPerGame,
+        leagueRank,
+        standings: standings.slice(0, 24),
+        squad: squad.slice(0, 40),
+        news,
+        previousMatches: previousMatches.slice(0, 12),
+        upcomingMatches: upcomingMatches.slice(0, 12),
+      };
+
+      teamScheduleCache.set(cacheKey, { data: payload, expiresAt: now + TEAM_CACHE_TTL_MS });
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Takım bilgileri şu anda alınamadı.' });
     }
   });
 
@@ -2586,12 +3277,24 @@ async function createServer() {
         state,
       });
 
+      const cityName = venueAddr.city ? String(venueAddr.city) : undefined;
+      const weather = cityName ? await fetchLiveWeatherForCity(cityName) : null;
+      const injuries = extractMatchInjuries(json.injuries, homeId, awayId);
+      const homeTeamName = String(((homeHeader?.team ?? {}) as Record<string, unknown>).shortDisplayName ?? 'Ev Sahibi');
+      const awayTeamName = String(((awayHeader?.team ?? {}) as Record<string, unknown>).shortDisplayName ?? 'Deplasman');
+      const managers = extractMatchManagers(
+        homeRosterEntry,
+        awayRosterEntry,
+        homeTeamName,
+        awayTeamName
+      );
+
       const payload = {
         id: eventId,
         sport: leagueCfg.sport,
         leagueSlug: leagueCfg.slug,
         venue: venueObj.fullName ? String(venueObj.fullName) : undefined,
-        city: venueAddr.city ? String(venueAddr.city) : undefined,
+        city: cityName,
         attendance: typeof gameInfo.attendance === 'number' ? gameInfo.attendance : undefined,
         officials,
         headline,
@@ -2612,6 +3315,9 @@ async function createServer() {
         simulation,
         dangerLevel,
         dangerReason,
+        weather,
+        injuries,
+        managers,
         fetchedAt: now,
       };
 
@@ -2750,6 +3456,7 @@ async function createServer() {
               abbreviation: buildAbbreviation(String(team.shortDisplayName ?? teamName), team.abbreviation),
               primaryColor,
               secondaryColor,
+              logo: extractTeamLogo(team, sport),
               played,
               wins,
               draws,
@@ -2856,6 +3563,1292 @@ async function createServer() {
     res.status(201).json({ ok: true });
   });
 
+  // ---- Match Enrichment Helpers (Weather, Injuries, Managers) ----
+  interface LiveWeatherPayload {
+    tempC: number;
+    conditionTr: string;
+    windKmh?: number;
+    humidityPct?: number;
+    source: 'live' | 'unavailable';
+  }
+
+  const weatherCache = new Map<string, CacheEntry<LiveWeatherPayload | null>>();
+  const WEATHER_TTL_MS = 20 * 60 * 1000;
+
+  function translateWmoCodeTr(code: number): string {
+    if (code === 0) return 'Açık';
+    if (code === 1 || code === 2) return 'Az Bulutlu';
+    if (code === 3) return 'Kapalı';
+    if (code === 45 || code === 48) return 'Sisli';
+    if (code >= 51 && code <= 57) return 'Çiseleme';
+    if (code >= 61 && code <= 67) return 'Yağmurlu';
+    if (code >= 71 && code <= 77) return 'Karlı';
+    if (code >= 80 && code <= 82) return 'Sağanak Yağışlı';
+    if (code >= 85 && code <= 86) return 'Kar Sağanaklı';
+    if (code >= 95) return 'Fırtınalı';
+    return 'Parçalı Bulutlu';
+  }
+
+  async function fetchLiveWeatherForCity(city: string): Promise<LiveWeatherPayload | null> {
+    const key = city.trim().toLowerCase();
+    if (!key || key.length < 2) return null;
+    const now = Date.now();
+    const cached = weatherCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+
+    try {
+      const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=tr&format=json`;
+      const geo = (await fetchJsonWithTimeout(geoUrl, 3000)) as {
+        results?: Array<{ latitude?: number; longitude?: number }>;
+      };
+      const first = geo.results?.[0];
+      if (typeof first?.latitude !== 'number' || typeof first?.longitude !== 'number') {
+        weatherCache.set(key, { data: null, expiresAt: now + WEATHER_TTL_MS });
+        return null;
+      }
+
+      const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${first.latitude}&longitude=${first.longitude}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto`;
+      const wx = (await fetchJsonWithTimeout(wxUrl, 3000)) as {
+        current?: {
+          temperature_2m?: number;
+          relative_humidity_2m?: number;
+          weather_code?: number;
+          wind_speed_10m?: number;
+        };
+      };
+      const cur = wx.current;
+      if (typeof cur?.temperature_2m !== 'number') {
+        weatherCache.set(key, { data: null, expiresAt: now + WEATHER_TTL_MS });
+        return null;
+      }
+
+      const payload: LiveWeatherPayload = {
+        tempC: Math.round(cur.temperature_2m),
+        conditionTr: translateWmoCodeTr(Number(cur.weather_code ?? 2)),
+        windKmh: typeof cur.wind_speed_10m === 'number' ? Math.round(cur.wind_speed_10m) : undefined,
+        humidityPct: typeof cur.relative_humidity_2m === 'number' ? Math.round(cur.relative_humidity_2m) : undefined,
+        source: 'live',
+      };
+      weatherCache.set(key, { data: payload, expiresAt: now + WEATHER_TTL_MS });
+      return payload;
+    } catch {
+      weatherCache.set(key, { data: null, expiresAt: now + 5 * 60 * 1000 });
+      return null;
+    }
+  }
+
+  function translateInjuryStatusTr(raw: string): string {
+    const s = raw.toLowerCase();
+    if (s.includes('out') || s.includes('injured')) return 'Sakat / Yok';
+    if (s.includes('suspend')) return 'Cezalı';
+    if (s.includes('question') || s.includes('doubt')) return 'Şüpheli';
+    if (s.includes('probable')) return 'Oynayabilir';
+    if (s.includes('day-to-day')) return 'Durumu Belirsiz';
+    return raw || 'Sakatlık';
+  }
+
+  function extractMatchInjuries(
+    rawInjuries: unknown,
+    homeId: string,
+    awayId: string
+  ): Array<{ player: string; teamSide: 'home' | 'away'; status: string; detail: string }> {
+    if (!Array.isArray(rawInjuries)) return [];
+    const out: Array<{ player: string; teamSide: 'home' | 'away'; status: string; detail: string }> = [];
+
+    for (const group of rawInjuries) {
+      const g = (group ?? {}) as Record<string, unknown>;
+      const teamObj = (g.team ?? {}) as Record<string, unknown>;
+      const tId = String(teamObj.id ?? '');
+      const side: 'home' | 'away' = tId && tId === awayId ? 'away' : tId && tId === homeId ? 'home' : 'home';
+      const list = Array.isArray(g.injuries) ? (g.injuries as Record<string, unknown>[]) : [];
+
+      for (const item of list.slice(0, 8)) {
+        const athlete = (item.athlete ?? {}) as Record<string, unknown>;
+        const player = String(athlete.displayName ?? athlete.shortName ?? '').trim();
+        if (!player) continue;
+        const detailsObj = (item.details ?? {}) as Record<string, unknown>;
+        const detail = String(
+          detailsObj.detail ??
+            detailsObj.type ??
+            item.shortComment ??
+            item.longComment ??
+            'Sağlık raporu bekleniyor'
+        )
+          .trim()
+          .slice(0, 120);
+        out.push({
+          player,
+          teamSide: side,
+          status: translateInjuryStatusTr(String(item.status ?? '')),
+          detail,
+        });
+      }
+    }
+
+    return out.slice(0, 16);
+  }
+
+  function extractCoachName(rosterEntry: Record<string, unknown> | undefined): string {
+    if (!rosterEntry) return '';
+    const direct = rosterEntry.coach;
+    if (Array.isArray(direct) && direct.length > 0) {
+      const first = (direct[0] ?? {}) as Record<string, unknown>;
+      return String(first.displayName ?? first.name ?? '').trim();
+    }
+    if (direct && typeof direct === 'object') {
+      const obj = direct as Record<string, unknown>;
+      return String(obj.displayName ?? obj.name ?? '').trim();
+    }
+    const coaches = rosterEntry.coaches;
+    if (Array.isArray(coaches) && coaches.length > 0) {
+      const first = (coaches[0] ?? {}) as Record<string, unknown>;
+      return String(first.displayName ?? first.name ?? '').trim();
+    }
+    return '';
+  }
+
+  function extractMatchManagers(
+    homeRosterEntry: Record<string, unknown> | undefined,
+    awayRosterEntry: Record<string, unknown> | undefined,
+    homeTeamName: string,
+    awayTeamName: string
+  ): Array<{
+    teamSide: 'home' | 'away';
+    teamName: string;
+    coachName: string;
+    recentlyChanged: boolean;
+    noteTr: string;
+  }> {
+    const list: Array<{
+      teamSide: 'home' | 'away';
+      teamName: string;
+      coachName: string;
+      recentlyChanged: boolean;
+      noteTr: string;
+    }> = [];
+
+    const homeCoach = extractCoachName(homeRosterEntry);
+    const awayCoach = extractCoachName(awayRosterEntry);
+
+    list.push({
+      teamSide: 'home',
+      teamName: homeTeamName,
+      coachName: homeCoach || 'Kadro bilgisiyle açıklanır',
+      recentlyChanged: false,
+      noteTr: homeCoach
+        ? 'Mevcut teknik direktör görevde, yakın zamanda değişiklik bildirilmedi.'
+        : 'Resmi teknik heyet bildirimi henüz paylaşılmadı.',
+    });
+    list.push({
+      teamSide: 'away',
+      teamName: awayTeamName,
+      coachName: awayCoach || 'Kadro bilgisiyle açıklanır',
+      recentlyChanged: false,
+      noteTr: awayCoach
+        ? 'Mevcut teknik direktör görevde, yakın zamanda değişiklik bildirilmedi.'
+        : 'Resmi teknik heyet bildirimi henüz paylaşılmadı.',
+    });
+
+    return list;
+  }
+
+  // ---- Server-side Profanity Filter & Persistent Community Store ----
+  const SERVER_BLOCKED_TERMS = [
+    'amk', 'aq', 'oç', 'oc', 'orospu', 'piç', 'pic', 'siktir', 'sikim', 'sikik', 'sikeyim',
+    'yarrak', 'yarak', 'götveren', 'gotveren', 'göt', 'pezevenk', 'kahpe', 'ibne',
+    'şerefsiz', 'serefsiz', 'puşt', 'pust', 'bok', 'mal', 'salak', 'gerizekalı',
+    'gerizekali', 'aptal', 'fuck', 'shit', 'bitch', 'asshole', 'bastard',
+  ];
+
+  function escapeRegexServer(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function filterServerProfanity(raw: string): { cleanText: string; wasFiltered: boolean } {
+    let cleanText = raw;
+    let wasFiltered = false;
+    for (const term of SERVER_BLOCKED_TERMS) {
+      const pattern = new RegExp(
+        `(^|[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9])${escapeRegexServer(term)}(?=$|[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9])`,
+        'gi'
+      );
+      cleanText = cleanText.replace(pattern, (_m, prefix: string) => {
+        wasFiltered = true;
+        return `${prefix}${'*'.repeat(Math.max(3, term.length))}`;
+      });
+    }
+    return { cleanText, wasFiltered };
+  }
+
+  interface StoredChatMessage {
+    id: string;
+    matchId: string;
+    userId: string;
+    username: string;
+    color: string;
+    text: string;
+    createdAt: string;
+    isPremium?: boolean;
+    filtered?: boolean;
+  }
+
+  interface StoredForumPost {
+    id: string;
+    matchId: string;
+    userId: string;
+    username: string;
+    color: string;
+    prediction: 'MS 1' | 'MS X' | 'MS 2' | '2.5 Üst' | '2.5 Alt' | 'KG Var' | 'Diğer';
+    scoreGuess?: string;
+    comment: string;
+    createdAt: string;
+    isPremium?: boolean;
+    likes: number;
+  }
+
+  interface StoredLoyaltyUser {
+    userId: string;
+    username: string;
+    color: string;
+    loyaltyPoints: number;
+    chatCount: number;
+    forumCount: number;
+  }
+
+  type StoredArenaPick =
+    | 'MS 1' | 'MS X' | 'MS 2'
+    | '1X' | '12' | 'X2'
+    | 'İY 1' | 'İY X' | 'İY 2'
+    | '1.5 Alt' | '1.5 Üst' | '2.5 Alt' | '2.5 Üst' | '3.5 Alt' | '3.5 Üst'
+    | 'KG Var' | 'KG Yok'
+    | '1/1' | '1/X' | '1/2' | 'X/1' | 'X/X' | 'X/2' | '2/1' | '2/X' | '2/2'
+    | '0-1 Gol' | '2-3 Gol' | '4-5 Gol' | '6+ Gol'
+    | 'H1 (-1)' | 'HX (-1)' | 'H2 (+1)';
+
+  interface StoredArenaLeg {
+    matchId: string;
+    leagueName: string;
+    homeName: string;
+    awayName: string;
+    pick: StoredArenaPick;
+    odds: number;
+    status: 'pending' | 'won' | 'lost';
+    finalScore?: string;
+  }
+
+  interface StoredArenaCoupon {
+    id: string;
+    userId: string;
+    username: string;
+    color: string;
+    title?: string;
+    note?: string;
+    legs: StoredArenaLeg[];
+    totalOdds: number;
+    status: 'pending' | 'won' | 'lost';
+    pointsAwarded: number;
+    createdAt: string;
+    settledAt?: string;
+  }
+
+  interface StoredArenaUser {
+    userId: string;
+    username: string;
+    color: string;
+    arenaPoints: number;
+    totalCoupons: number;
+    wonCoupons: number;
+    lostCoupons: number;
+    wonMatches: number;
+    lostMatches: number;
+  }
+
+  interface CommunityStore {
+    chat: Record<string, StoredChatMessage[]>;
+    forum: Record<string, StoredForumPost[]>;
+    users: Record<string, StoredLoyaltyUser>;
+    arenaCoupons: StoredArenaCoupon[];
+    arenaUsers: Record<string, StoredArenaUser>;
+    avatars: Record<string, string>;
+  }
+
+  const COMMUNITY_DATA_DIR = path.resolve(__dirname, 'data');
+  const COMMUNITY_FILE = path.join(COMMUNITY_DATA_DIR, 'community.json');
+
+  function sanitizeAvatarDataUrl(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (
+      trimmed.length > 250_000 ||
+      !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+    ) {
+      return undefined;
+    }
+    return trimmed;
+  }
+
+  function loadCommunityStore(): CommunityStore {
+    try {
+      if (fs.existsSync(COMMUNITY_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(COMMUNITY_FILE, 'utf8')) as Partial<CommunityStore>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            chat: parsed.chat && typeof parsed.chat === 'object' ? parsed.chat : {},
+            forum: parsed.forum && typeof parsed.forum === 'object' ? parsed.forum : {},
+            users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+            arenaCoupons: Array.isArray(parsed.arenaCoupons) ? parsed.arenaCoupons : [],
+            arenaUsers: parsed.arenaUsers && typeof parsed.arenaUsers === 'object' ? parsed.arenaUsers : {},
+            avatars: parsed.avatars && typeof parsed.avatars === 'object' ? parsed.avatars : {},
+          };
+        }
+      }
+    } catch {
+      // fall through to fresh store
+    }
+    return {
+      chat: {},
+      forum: {},
+      users: {},
+      arenaCoupons: [],
+      arenaUsers: {},
+      avatars: {},
+    };
+  }
+
+  function saveCommunityStore(store: CommunityStore): void {
+    try {
+      if (!fs.existsSync(COMMUNITY_DATA_DIR)) {
+        fs.mkdirSync(COMMUNITY_DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(COMMUNITY_FILE, JSON.stringify(store, null, 2), 'utf8');
+    } catch {
+      // ignore disk write errors in read-only environments
+    }
+  }
+
+  const communityStore: CommunityStore = loadCommunityStore();
+
+  function getSortedArenaLeaderboard() {
+    // Reconcile pending count cleanly from stored coupons
+    const pendingByUser = new Map<string, number>();
+    for (const c of communityStore.arenaCoupons) {
+      if (c.status === 'pending') {
+        pendingByUser.set(c.userId, (pendingByUser.get(c.userId) ?? 0) + 1);
+      }
+    }
+    const rows = Object.values(communityStore.arenaUsers).sort((a, b) => {
+      if (b.arenaPoints !== a.arenaPoints) return b.arenaPoints - a.arenaPoints;
+      if (b.wonCoupons !== a.wonCoupons) return b.wonCoupons - a.wonCoupons;
+      if (b.wonMatches !== a.wonMatches) return b.wonMatches - a.wonMatches;
+      return a.lostMatches - b.lostMatches;
+    });
+    return rows.map((row, idx) => ({
+      rank: idx + 1,
+      userId: row.userId,
+      username: row.username,
+      color: row.color || '#DC2626',
+      avatarDataUrl: communityStore.avatars[row.userId],
+      arenaPoints: row.arenaPoints,
+      totalCoupons: row.totalCoupons,
+      wonCoupons: row.wonCoupons,
+      lostCoupons: row.lostCoupons,
+      pendingCoupons: pendingByUser.get(row.userId) ?? 0,
+      wonMatches: row.wonMatches,
+      lostMatches: row.lostMatches,
+      isPremium: idx < 3 && row.arenaPoints > 0,
+    }));
+  }
+
+  function getSortedLeaderboard() {
+    const arenaPremiumIds = new Set(
+      getSortedArenaLeaderboard()
+        .filter((e) => e.isPremium)
+        .map((e) => e.userId)
+    );
+    const rows = Object.values(communityStore.users).sort((a, b) => {
+      if (b.loyaltyPoints !== a.loyaltyPoints) return b.loyaltyPoints - a.loyaltyPoints;
+      return b.forumCount + b.chatCount - (a.forumCount + a.chatCount);
+    });
+    return rows.map((row, idx) => ({
+      rank: idx + 1,
+      userId: row.userId,
+      username: row.username,
+      color: row.color || '#DC2626',
+      avatarDataUrl: communityStore.avatars[row.userId],
+      loyaltyPoints: row.loyaltyPoints,
+      chatCount: row.chatCount,
+      forumCount: row.forumCount,
+      isPremium: (idx < 3 && row.loyaltyPoints > 0) || arenaPremiumIds.has(row.userId),
+    }));
+  }
+
+  function getPremiumUserIds(): Set<string> {
+    const ids = new Set<string>();
+    const loyaltyTop = Object.values(communityStore.users)
+      .sort((a, b) => b.loyaltyPoints - a.loyaltyPoints)
+      .slice(0, 3)
+      .filter((e) => e.loyaltyPoints > 0);
+    for (const u of loyaltyTop) ids.add(u.userId);
+    const arenaTop = getSortedArenaLeaderboard().filter((e) => e.isPremium);
+    for (const u of arenaTop) ids.add(u.userId);
+    return ids;
+  }
+
+  function awardLoyaltyPoints(
+    userId: string,
+    username: string,
+    color: string,
+    kind: 'chat' | 'forum',
+    delta: number
+  ): { points: number; isPremium: boolean } {
+    const existing = communityStore.users[userId] ?? {
+      userId,
+      username,
+      color,
+      loyaltyPoints: 0,
+      chatCount: 0,
+      forumCount: 0,
+    };
+    existing.username = username;
+    if (color) existing.color = color;
+    existing.loyaltyPoints += delta;
+    if (kind === 'chat') existing.chatCount += 1;
+    else existing.forumCount += 1;
+    communityStore.users[userId] = existing;
+    saveCommunityStore(communityStore);
+    const premiumIds = getPremiumUserIds();
+    return { points: existing.loyaltyPoints, isPremium: premiumIds.has(userId) };
+  }
+
+  app.get('/api/community/leaderboard', (_req: Request, res: Response) => {
+    res.json({ entries: getSortedLeaderboard() });
+  });
+
+  app.get('/api/community/chat/:matchId', (req: Request, res: Response) => {
+    const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    if (!matchId) {
+      res.status(400).json({ error: 'Geçersiz maç kimliği.' });
+      return;
+    }
+    const premiumIds = getPremiumUserIds();
+    const messages = (communityStore.chat[matchId] ?? []).map((m) => ({
+      ...m,
+      avatarDataUrl: communityStore.avatars[m.userId],
+      isPremium: premiumIds.has(m.userId),
+    }));
+    res.json({ messages });
+  });
+
+  // Anti-spam tracker for live chat (per userId)
+  const chatSpamTracker = new Map<
+    string,
+    { lastAt: number; lastText: string; recentTimestamps: number[] }
+  >();
+
+  app.post('/api/community/chat/:matchId', (req: Request, res: Response) => {
+    const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = String(body.userId ?? '').trim().slice(0, 80);
+    const username = String(body.username ?? '').trim().slice(0, 32);
+    const color = sanitizeHex(body.color, '#DC2626');
+    const rawText = String(body.text ?? '').trim().slice(0, 400);
+
+    if (!matchId || !userId || username.length < 2 || rawText.length < 2) {
+      res.status(400).json({ error: 'Lütfen en az 2 karakterlik anlamlı bir mesaj yazın.' });
+      return;
+    }
+
+    // Reject single-character repetitive spam like "aaaaaaa" or "!!!!!!"
+    const compactChars = rawText.replace(/\s+/g, '');
+    if (compactChars.length >= 4 && /^(.)\1+$/u.test(compactChars)) {
+      res.status(400).json({ error: 'Lütfen tekrarlı karakterlerden oluşan spam mesaj göndermeyin.' });
+      return;
+    }
+
+    const now = Date.now();
+    const tracker = chatSpamTracker.get(userId) ?? {
+      lastAt: 0,
+      lastText: '',
+      recentTimestamps: [],
+    };
+    tracker.recentTimestamps = tracker.recentTimestamps.filter((ts) => now - ts < 60_000);
+
+    const waitMs = 4_000 - (now - tracker.lastAt);
+    if (tracker.lastAt > 0 && waitMs > 0) {
+      const waitSec = Math.max(1, Math.ceil(waitMs / 1000));
+      res.status(429).json({ error: `Spam koruması: Yeni mesaj göndermek için ${waitSec} saniye bekleyin.` });
+      return;
+    }
+
+    const normalizedText = rawText.toLowerCase().replace(/\s+/g, ' ');
+    if (tracker.lastText === normalizedText && now - tracker.lastAt < 20_000) {
+      res.status(429).json({ error: 'Aynı mesajı art arda gönderemezsiniz.' });
+      return;
+    }
+
+    if (tracker.recentTimestamps.length >= 8) {
+      res.status(429).json({ error: 'Dakikada en fazla 8 mesaj gönderebilirsiniz. Lütfen biraz bekleyin.' });
+      return;
+    }
+
+    tracker.lastAt = now;
+    tracker.lastText = normalizedText;
+    tracker.recentTimestamps.push(now);
+    chatSpamTracker.set(userId, tracker);
+
+    // Filter quietly without announcing it to users
+    const { cleanText } = filterServerProfanity(rawText);
+    const reward = awardLoyaltyPoints(userId, username, color, 'chat', 5);
+    const message: StoredChatMessage = {
+      id: `msg_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      matchId,
+      userId,
+      username,
+      color,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+      isPremium: reward.isPremium,
+    };
+
+    const list = communityStore.chat[matchId] ?? [];
+    list.push(message);
+    if (list.length > 100) list.splice(0, list.length - 100);
+    communityStore.chat[matchId] = list;
+    saveCommunityStore(communityStore);
+
+    res.status(201).json({
+      message,
+      points: reward.points,
+      isPremium: reward.isPremium,
+    });
+  });
+
+  const VALID_FORUM_PREDS = new Set(['MS 1', 'MS X', 'MS 2', '2.5 Üst', '2.5 Alt', 'KG Var', 'Diğer']);
+
+  app.get('/api/community/forum/:matchId', (req: Request, res: Response) => {
+    const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    if (!matchId) {
+      res.status(400).json({ error: 'Geçersiz maç kimliği.' });
+      return;
+    }
+    const premiumIds = getPremiumUserIds();
+    const posts = (communityStore.forum[matchId] ?? []).map((p) => ({
+      ...p,
+      avatarDataUrl: communityStore.avatars[p.userId],
+      isPremium: premiumIds.has(p.userId),
+    }));
+    res.json({ posts });
+  });
+
+  app.post('/api/community/forum/:matchId', (req: Request, res: Response) => {
+    const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = String(body.userId ?? '').trim().slice(0, 80);
+    const username = String(body.username ?? '').trim().slice(0, 32);
+    const color = sanitizeHex(body.color, '#DC2626');
+    const predRaw = String(body.prediction ?? 'MS 1').trim();
+    const prediction = (VALID_FORUM_PREDS.has(predRaw) ? predRaw : 'Diğer') as StoredForumPost['prediction'];
+    const scoreGuess = String(body.scoreGuess ?? '').trim().slice(0, 10);
+    const rawComment = String(body.comment ?? '').trim().slice(0, 600);
+
+    if (!matchId || !userId || username.length < 2 || rawComment.length < 3) {
+      res.status(400).json({ error: 'Lütfen en az 3 karakterlik bir maç yorumu yazın.' });
+      return;
+    }
+
+    const { cleanText, wasFiltered } = filterServerProfanity(rawComment);
+    const reward = awardLoyaltyPoints(userId, username, color, 'forum', 10);
+    const post: StoredForumPost = {
+      id: `frm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      matchId,
+      userId,
+      username,
+      color,
+      prediction,
+      scoreGuess: scoreGuess || undefined,
+      comment: cleanText,
+      createdAt: new Date().toISOString(),
+      isPremium: reward.isPremium,
+      likes: 0,
+    };
+
+    const list = communityStore.forum[matchId] ?? [];
+    list.unshift(post);
+    if (list.length > 100) list.splice(100);
+    communityStore.forum[matchId] = list;
+    saveCommunityStore(communityStore);
+
+    res.status(201).json({
+      post,
+      points: reward.points,
+      filtered: wasFiltered,
+      isPremium: reward.isPremium,
+    });
+  });
+
+  app.post('/api/community/forum/:matchId/:postId/like', (req: Request, res: Response) => {
+    const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    const postId = String(req.params.postId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    const list = communityStore.forum[matchId] ?? [];
+    const target = list.find((p) => p.id === postId);
+    if (!target) {
+      res.status(404).json({ error: 'Yorum bulunamadı.' });
+      return;
+    }
+    target.likes += 1;
+    saveCommunityStore(communityStore);
+    res.json({ likes: target.likes });
+  });
+
+  // ---- Arena Public Coupons, Automatic Settlement & Tahmin Kralları Leaderboard ----
+  const VALID_ARENA_PICKS = new Set<StoredArenaPick>([
+    'MS 1', 'MS X', 'MS 2',
+    '1X', '12', 'X2',
+    'İY 1', 'İY X', 'İY 2',
+    '1.5 Alt', '1.5 Üst', '2.5 Alt', '2.5 Üst', '3.5 Alt', '3.5 Üst',
+    'KG Var', 'KG Yok',
+    '1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2',
+    '0-1 Gol', '2-3 Gol', '4-5 Gol', '6+ Gol',
+    'H1 (-1)', 'HX (-1)', 'H2 (+1)',
+  ]);
+
+  function evaluateArenaPickResult(
+    pick: StoredArenaPick,
+    homeScore: number,
+    awayScore: number
+  ): 'won' | 'lost' | 'pending' {
+    const total = homeScore + awayScore;
+    const diff = homeScore - awayScore;
+    switch (pick) {
+      case 'MS 1':
+        return diff > 0 ? 'won' : 'lost';
+      case 'MS X':
+        return diff === 0 ? 'won' : 'lost';
+      case 'MS 2':
+        return diff < 0 ? 'won' : 'lost';
+      case '1X':
+        return diff >= 0 ? 'won' : 'lost';
+      case '12':
+        return diff !== 0 ? 'won' : 'lost';
+      case 'X2':
+        return diff <= 0 ? 'won' : 'lost';
+      case '1.5 Alt':
+        return total <= 1 ? 'won' : 'lost';
+      case '1.5 Üst':
+        return total >= 2 ? 'won' : 'lost';
+      case '2.5 Alt':
+        return total <= 2 ? 'won' : 'lost';
+      case '2.5 Üst':
+        return total >= 3 ? 'won' : 'lost';
+      case '3.5 Alt':
+        return total <= 3 ? 'won' : 'lost';
+      case '3.5 Üst':
+        return total >= 4 ? 'won' : 'lost';
+      case 'KG Var':
+        return homeScore > 0 && awayScore > 0 ? 'won' : 'lost';
+      case 'KG Yok':
+        return homeScore === 0 || awayScore === 0 ? 'won' : 'lost';
+      case '0-1 Gol':
+        return total <= 1 ? 'won' : 'lost';
+      case '2-3 Gol':
+        return total >= 2 && total <= 3 ? 'won' : 'lost';
+      case '4-5 Gol':
+        return total >= 4 && total <= 5 ? 'won' : 'lost';
+      case '6+ Gol':
+        return total >= 6 ? 'won' : 'lost';
+      case 'H1 (-1)':
+        return diff >= 2 ? 'won' : 'lost';
+      case 'HX (-1)':
+        return diff === 1 ? 'won' : 'lost';
+      case 'H2 (+1)':
+        return diff <= 0 ? 'won' : 'lost';
+      default:
+        // HT (İY) and HT/FT markets need half-time score from summary; keep pending safely
+        return 'pending';
+    }
+  }
+
+  function formatArenaCouponsWithAuthorStats() {
+    const premiumIds = getPremiumUserIds();
+    return communityStore.arenaCoupons.map((c) => {
+      const stats = communityStore.arenaUsers[c.userId];
+      return {
+        ...c,
+        avatarDataUrl: communityStore.avatars[c.userId],
+        isPremium: premiumIds.has(c.userId),
+        authorWonCoupons: stats?.wonCoupons ?? 0,
+        authorLostCoupons: stats?.lostCoupons ?? 0,
+        authorWonMatches: stats?.wonMatches ?? 0,
+        authorLostMatches: stats?.lostMatches ?? 0,
+      };
+    });
+  }
+
+  function buildArenaUserProfileStats(userId: string) {
+    const arenaList = getSortedArenaLeaderboard();
+    const loyaltyList = getSortedLeaderboard();
+    const arenaEntry = arenaList.find((e) => e.userId === userId);
+    const loyaltyEntry = loyaltyList.find((e) => e.userId === userId);
+    const premiumIds = getPremiumUserIds();
+    const rawArena = communityStore.arenaUsers[userId];
+    const rawLoyalty = communityStore.users[userId];
+
+    return {
+      userId,
+      username: rawArena?.username ?? rawLoyalty?.username ?? '',
+      color: rawArena?.color ?? rawLoyalty?.color ?? '#DC2626',
+      avatarDataUrl: communityStore.avatars[userId],
+      arenaPoints: arenaEntry?.arenaPoints ?? 0,
+      loyaltyPoints: loyaltyEntry?.loyaltyPoints ?? 0,
+      totalCoupons: arenaEntry?.totalCoupons ?? 0,
+      wonCoupons: arenaEntry?.wonCoupons ?? 0,
+      lostCoupons: arenaEntry?.lostCoupons ?? 0,
+      pendingCoupons: arenaEntry?.pendingCoupons ?? 0,
+      wonMatches: arenaEntry?.wonMatches ?? 0,
+      lostMatches: arenaEntry?.lostMatches ?? 0,
+      isPremium: premiumIds.has(userId),
+      arenaRank: arenaEntry?.rank ?? null,
+      loyaltyRank: loyaltyEntry?.rank ?? null,
+    };
+  }
+
+  app.get('/api/arena/coupons', (_req: Request, res: Response) => {
+    const leaderboard = getSortedArenaLeaderboard();
+    const premiumIds = getPremiumUserIds();
+    const coupons = formatArenaCouponsWithAuthorStats();
+    res.json({
+      coupons,
+      leaderboard: leaderboard.map((e) => ({
+        ...e,
+        isPremium: premiumIds.has(e.userId),
+      })),
+    });
+  });
+
+  app.get('/api/arena/profile/:userId', (req: Request, res: Response) => {
+    const userId = String(req.params.userId ?? '').trim().slice(0, 80);
+    if (!userId) {
+      res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+      return;
+    }
+    const stats = buildArenaUserProfileStats(userId);
+    const userCoupons = formatArenaCouponsWithAuthorStats().filter((c) => c.userId === userId);
+    res.json({ stats, coupons: userCoupons.slice(0, 20) });
+  });
+
+  app.post('/api/arena/coupons', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = String(body.userId ?? '').trim().slice(0, 80);
+    const username = String(body.username ?? '').trim().slice(0, 32);
+    const color = sanitizeHex(body.color, '#DC2626');
+    const rawTitle = String(body.title ?? '').trim().slice(0, 80);
+    const rawNote = String(body.note ?? '').trim().slice(0, 300);
+    const rawLegs = Array.isArray(body.legs) ? body.legs : [];
+
+    if (!userId || username.length < 2) {
+      res.status(400).json({ error: 'Kupon paylaşmak için önce bir kullanıcı adı seçin.' });
+      return;
+    }
+    if (rawLegs.length < 1 || rawLegs.length > 12) {
+      res.status(400).json({ error: 'Kuponunuza en az 1, en fazla 12 maç ekleyebilirsiniz.' });
+      return;
+    }
+
+    const sanitizedLegs: StoredArenaLeg[] = [];
+    const seenMatchIds = new Set<string>();
+    for (const item of rawLegs) {
+      const obj = (item ?? {}) as Record<string, unknown>;
+      const matchId = String(obj.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+      const pick = String(obj.pick ?? '').trim() as StoredArenaPick;
+      if (!matchId || seenMatchIds.has(matchId) || !VALID_ARENA_PICKS.has(pick)) continue;
+      seenMatchIds.add(matchId);
+      const homeName = String(obj.homeName ?? 'Ev Sahibi').trim().slice(0, 60);
+      const awayName = String(obj.awayName ?? 'Deplasman').trim().slice(0, 60);
+      const leagueName = String(obj.leagueName ?? 'Lig').trim().slice(0, 60);
+      const odds = Math.max(1.05, Math.min(25, Number(obj.odds) || 1.5));
+      sanitizedLegs.push({
+        matchId,
+        leagueName,
+        homeName,
+        awayName,
+        pick,
+        odds: Math.round(odds * 100) / 100,
+        status: 'pending',
+      });
+    }
+
+    if (sanitizedLegs.length === 0) {
+      res.status(400).json({ error: 'Geçerli maç seçimi bulunamadı.' });
+      return;
+    }
+
+    const totalOdds =
+      Math.round(sanitizedLegs.reduce((acc, l) => acc * l.odds, 1) * 100) / 100;
+    const { cleanText: cleanTitle } = filterServerProfanity(rawTitle);
+    const { cleanText: cleanNote } = filterServerProfanity(rawNote);
+
+    const existingUser = communityStore.arenaUsers[userId] ?? {
+      userId,
+      username,
+      color,
+      arenaPoints: 0,
+      totalCoupons: 0,
+      wonCoupons: 0,
+      lostCoupons: 0,
+      wonMatches: 0,
+      lostMatches: 0,
+    };
+    existingUser.username = username;
+    existingUser.color = color;
+    // Rule: +1 Arena point per submitted coupon
+    existingUser.arenaPoints += 1;
+    existingUser.totalCoupons += 1;
+    communityStore.arenaUsers[userId] = existingUser;
+
+    const newCoupon: StoredArenaCoupon = {
+      id: `arn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      userId,
+      username,
+      color,
+      title: cleanTitle || undefined,
+      note: cleanNote || undefined,
+      legs: sanitizedLegs,
+      totalOdds,
+      status: 'pending',
+      pointsAwarded: 1,
+      createdAt: new Date().toISOString(),
+    };
+
+    communityStore.arenaCoupons.unshift(newCoupon);
+    if (communityStore.arenaCoupons.length > 250) {
+      communityStore.arenaCoupons.splice(250);
+    }
+    saveCommunityStore(communityStore);
+
+    const leaderboard = getSortedArenaLeaderboard();
+    const premiumIds = getPremiumUserIds();
+    const stats = buildArenaUserProfileStats(userId);
+    res.status(201).json({
+      coupon: {
+        ...newCoupon,
+        isPremium: premiumIds.has(userId),
+        authorWonCoupons: existingUser.wonCoupons,
+        authorLostCoupons: existingUser.lostCoupons,
+        authorWonMatches: existingUser.wonMatches,
+        authorLostMatches: existingUser.lostMatches,
+      },
+      stats,
+      leaderboard: leaderboard.map((e) => ({
+        ...e,
+        isPremium: premiumIds.has(e.userId),
+      })),
+    });
+  });
+
+  app.post('/api/arena/settle', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawMatches = Array.isArray(body.matches) ? body.matches : [];
+    const resultsByMatchId = new Map<string, { homeScore: number; awayScore: number }>();
+
+    for (const m of rawMatches) {
+      const obj = (m ?? {}) as Record<string, unknown>;
+      const id = String(obj.id ?? '').trim();
+      const state = String(obj.state ?? '').trim();
+      const h = Number(obj.homeScore);
+      const a = Number(obj.awayScore);
+      if (id && state === 'post' && Number.isFinite(h) && Number.isFinite(a)) {
+        resultsByMatchId.set(id, { homeScore: h, awayScore: a });
+      }
+    }
+
+    let changed = false;
+    let settledCount = 0;
+
+    for (const coupon of communityStore.arenaCoupons) {
+      const userStats = communityStore.arenaUsers[coupon.userId];
+      if (!userStats) continue;
+
+      let couponDirty = false;
+      for (const leg of coupon.legs) {
+        if (leg.status !== 'pending') continue;
+        const result = resultsByMatchId.get(leg.matchId);
+        if (!result) continue;
+
+        const outcome = evaluateArenaPickResult(leg.pick, result.homeScore, result.awayScore);
+        if (outcome === 'pending') continue;
+        leg.status = outcome;
+        leg.finalScore = `${result.homeScore}-${result.awayScore}`;
+        if (outcome === 'won') userStats.wonMatches += 1;
+        else userStats.lostMatches += 1;
+        couponDirty = true;
+        changed = true;
+      }
+
+      if (coupon.status === 'pending') {
+        const hasLost = coupon.legs.some((l) => l.status === 'lost');
+        const allWon = coupon.legs.every((l) => l.status === 'won');
+
+        if (allWon) {
+          coupon.status = 'won';
+          coupon.settledAt = new Date().toISOString();
+          // Rule: +3 Arena points for winning coupon (already got +1 on entry)
+          coupon.pointsAwarded += 3;
+          userStats.arenaPoints += 3;
+          userStats.wonCoupons += 1;
+          settledCount += 1;
+          changed = true;
+        } else if (hasLost) {
+          coupon.status = 'lost';
+          coupon.settledAt = new Date().toISOString();
+          // Rule: +0 points for losing coupon
+          userStats.lostCoupons += 1;
+          settledCount += 1;
+          changed = true;
+        }
+      } else if (couponDirty) {
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      saveCommunityStore(communityStore);
+    }
+
+    const leaderboard = getSortedArenaLeaderboard();
+    const premiumIds = getPremiumUserIds();
+    res.json({
+      settledCount,
+      coupons: formatArenaCouponsWithAuthorStats(),
+      leaderboard: leaderboard.map((e) => ({
+        ...e,
+        isPremium: premiumIds.has(e.userId),
+      })),
+    });
+  });
+
+  // ---- Football World News & Innovations ----
+  const FOOTBALL_NEWS_ARTICLES = [
+    {
+      id: 'news-saot-2026',
+      title: 'Yarı Otomatik Ofsayt ve Yapay Zeka Destekli VAR Dönemi Hızlanıyor',
+      summary:
+        'Avrupa\'nın önde gelen liglerinde kameralar ve top içi sensörlerle çalışan yeni nesil yarı otomatik ofsayt sistemi, karar sürelerini ortalama 30 saniyenin altına indirerek maç temposunu koruyor.',
+      category: 'Teknoloji',
+      dateLabel: '22 Ara 2026',
+      source: 'GoleBak Haber Merkezi',
+      imageKey: 'var_tech',
+      highlights: [
+        'Saniyede 500 veri noktası işleyen top içi hareket sensörleri yaygınlaşıyor',
+        '3 boyutlu ofsayt animasyonları stat ekranlarına ve canlı yayınlara anında düşüyor',
+        'Kale çizgisi teknolojisi ile hakem iletişimi tek merkezde birleşiyor',
+      ],
+    },
+    {
+      id: 'news-uefa-league-phase',
+      title: 'Şampiyonlar Ligi ve Avrupa Kupalarında Yeni Lig Formatı Değerlendirmesi',
+      summary:
+        '36 takımlı tek lig aşamasıyla oynanan Avrupa geceleri, son haftaya kadar süren ilk 8 ve play-off heyecanıyla izlenme ve gol ortalamalarında tarihi seviyelere ulaştı.',
+      category: 'Avrupa',
+      dateLabel: '21 Ara 2026',
+      source: 'GoleBak Avrupa Masası',
+      imageKey: 'champions_night',
+      highlights: [
+        'Büyük kulüpler lig aşamasında birbirleriyle daha sık karşılaşıyor',
+        'Son maç haftasında eş zamanlı oynanan karşılaşmalar sıralamayı saniye saniye değiştiriyor',
+        'Avrupa Ligi ve Konferans Ligi\'nde de aynı dinamik yapı rekabeti artırdı',
+      ],
+    },
+    {
+      id: 'news-winter-transfer-2026',
+      title: 'Kış Transfer Dönemi Öncesi Avrupa ve Süper Lig\'de Veri Odaklı Scout Hamleleri',
+      summary:
+        'Kulüpler artık yalnızca gol sayısına değil; xG, pres şiddeti, koşu mesafesi ve sakatlık geçmişi metriklerine göre kiralama ve bonservis stratejileri oluşturuyor.',
+      category: 'Transfer',
+      dateLabel: '20 Ara 2026',
+      source: 'GoleBak Transfer Analiz',
+      imageKey: 'transfer_stadium',
+      highlights: [
+        '23 yaş altı yüksek potansiyelli orta saha ve bek transferlerine ilgi zirvede',
+        'Satın alma opsiyonlu kiralama modelleri finansal sürdürülebilirlikte öne çıkıyor',
+        'Süper Lig kulüpleri kış penceresinde savunma hattı ve kanat takviyesine odaklanıyor',
+      ],
+    },
+    {
+      id: 'news-rules-2026',
+      title: 'IFAB Oyun Kurallarında Top Oyunda Kalma Süresini Artıran Yeni Uygulamalar',
+      summary:
+        'Kaleci geri sayımı, sakatlık sonrası hızlı kenara alma ve yalnızca kaptanların hakemle konuşabilmesi uygulamaları maçların aktif oyun süresini yukarı çekti.',
+      category: 'Kurallar',
+      dateLabel: '19 Ara 2026',
+      source: 'GoleBak Editör Masası',
+      imageKey: 'var_tech',
+      highlights: [
+        'Kalecinin topu elinde tutma sınırını aşması durumunda korner yaptırımı test ediliyor',
+        'Uzatma dakikaları maç içi duraklamalara göre hassas şekilde hesaplanıyor',
+        'Kaptan dışında hakemin etrafını saran oyunculara sarı kart standardı sürüyor',
+      ],
+    },
+    {
+      id: 'news-tactics-2026',
+      title: 'Modern Futbolda Hibrit Dizilişler ve Çok Yönlü Oyuncuların Yükselişi',
+      summary:
+        'Teknik direktörler topa sahipken 3-2-5, savunmada ise 4-4-2 bloklarına dönen esnek yapılarla geçiş oyunlarını ve ön alan baskısını dengeliyor.',
+      category: 'Taktik',
+      dateLabel: '18 Ara 2026',
+      source: 'GoleBak Taktik Laboratuvarı',
+      imageKey: 'champions_night',
+      highlights: [
+        'Merkezden içeri kat eden ters ayaklı bekler pas istasyonu sayısını artırıyor',
+        'Duran top antrenörleri maçların kritik kırılma anlarında belirleyici oluyor',
+        'Rotasyon derinliği yoğun fikstürde sakatlık riskini azaltan en önemli unsur haline geldi',
+      ],
+    },
+    {
+      id: 'news-superlig-2026',
+      title: 'Süper Lig\'de Yoğun Fikstür Öncesi Genç Yeteneklere Daha Fazla Süre',
+      summary:
+        'Hem lig yarışı hem de Avrupa kupaları temposunda mücadele eden temsilcilerde, altyapıdan çıkan futbolcular kritik dakikalarda sorumluluk almaya başladı.',
+      category: 'Süper Lig',
+      dateLabel: '17 Ara 2026',
+      source: 'GoleBak Türkiye Masası',
+      imageKey: 'transfer_stadium',
+      highlights: [
+        'Genç oyuncuların ortalama süreleri geçen sezona kıyasla belirgin şekilde yükseldi',
+        'Fiziksel yük takibi ve GPS yelek verileri ilk 11 tercihlerini doğrudan etkiliyor',
+        'Devre arası kampında taktik uyum ve duran top organizasyonları öne çıkacak',
+      ],
+    },
+  ];
+
+  app.get('/api/news', (_req: Request, res: Response) => {
+    res.json({ articles: FOOTBALL_NEWS_ARTICLES });
+  });
+
+  // ---- AI Coupon Builder via Gemini Interactions API (gemini-helium) ----
+  const geminiApiKey = process.env.GEMINI_API_KEY;
+  const geminiClient = geminiApiKey
+    ? new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      })
+    : null;
+
+  app.post('/api/ai-coupon', async (req: Request, res: Response) => {
+    if (!geminiClient) {
+      res.status(503).json({
+        error: 'Yapay zeka servisi için GEMINI_API_KEY yapılandırılmamış. Lütfen Ayarlar > Secrets panelinden anahtarınızı kontrol edin.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const question = String(body.question ?? '').trim().slice(0, 500);
+    const riskMode = String(body.riskMode ?? 'banko').trim().slice(0, 20);
+    const matchesRaw = Array.isArray(body.matches) ? body.matches.slice(0, 24) : [];
+
+    if (question.length < 3) {
+      res.status(400).json({ error: 'Lütfen en az 3 karakterlik bir soru veya kupon isteği yazın.' });
+      return;
+    }
+
+    if (matchesRaw.length === 0) {
+      res.status(400).json({ error: 'Analiz edilecek aktif maç listesi bulunamadı.' });
+      return;
+    }
+
+    const compactMatches = matchesRaw.map((m) => {
+      const obj = (m ?? {}) as Record<string, unknown>;
+      return {
+        id: String(obj.id ?? ''),
+        home: String(obj.home ?? '').slice(0, 60),
+        away: String(obj.away ?? '').slice(0, 60),
+        league: String(obj.league ?? '').slice(0, 60),
+        state: String(obj.state ?? 'pre'),
+        odds: obj.odds ?? null,
+        winProb: obj.winProb ?? null,
+      };
+    });
+
+    const systemInstruction = [
+      'Sen GoleBak spor platformunun deneyimli Türkçe maç analisti ve kupon danışmanısın.',
+      'Kullanıcının sorusunu yalnızca verilen maç listesindeki id ve oranlara dayanarak yanıtla.',
+      'Sadece listedeki gerçek matchId değerlerini kullan. Asla uydurma maç veya id ekleme.',
+      'Banko modunda toplam oranı 1.50 ile 2.00 arasında tutacak 2-3 yüksek olasılıklı seçim öner.',
+      'Riskli, sürpriz veya bonus modlarda kullanıcının isteğine uygun mantıklı oran dengesi kur.',
+      'Yanıtın kısa, net, akıcı Türkçe olsun ve kesin kazanç vaadi verme.',
+    ].join(' ');
+
+    try {
+      const interaction = await geminiClient.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        input: JSON.stringify({
+          kullaniciSorusu: question,
+          riskModu: riskMode,
+          maclar: compactMatches,
+        }),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              answer: {
+                type: 'string',
+                description: 'Kullanıcının sorusuna kısa ve açıklayıcı Türkçe yanıt.',
+              },
+              picks: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    matchId: { type: 'string', description: 'Verilen maclar listesindeki birebir id değeri.' },
+                    market: { type: 'string', description: 'Bahis marketi (ör: MS, 2.5 Üst/Alt, KG).' },
+                    pick: { type: 'string', description: 'Seçim (ör: MS 1, 2.5 Üst, KG Var).' },
+                    odds: { type: 'number', description: 'Tahmini oran (1.05 ile 15.0 arası).' },
+                    confidence: { type: 'number', description: 'Güven yüzdesi (20 ile 90 arası).' },
+                    reasonTr: { type: 'string', description: 'Tek cümlelik Türkçe gerekçe.' },
+                  },
+                  required: ['matchId', 'market', 'pick', 'odds', 'confidence', 'reasonTr'],
+                },
+              },
+            },
+            required: ['answer', 'picks'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Yapay zeka boş yanıt döndürdü. Lütfen tekrar deneyin.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        answer?: string;
+        picks?: Array<{
+          matchId?: string;
+          market?: string;
+          pick?: string;
+          odds?: number;
+          confidence?: number;
+          reasonTr?: string;
+        }>;
+      };
+
+      const validIds = new Set(compactMatches.map((m) => m.id));
+      const safePicks = (Array.isArray(parsed.picks) ? parsed.picks : [])
+        .filter((p) => p && typeof p.matchId === 'string' && validIds.has(p.matchId))
+        .slice(0, 6)
+        .map((p) => ({
+          matchId: String(p.matchId),
+          market: String(p.market ?? 'MS').slice(0, 30),
+          pick: String(p.pick ?? 'MS 1').slice(0, 30),
+          odds: Math.max(1.05, Math.min(25, Number(p.odds) || 1.45)),
+          confidence: Math.max(15, Math.min(92, Math.round(Number(p.confidence) || 60))),
+          reasonTr: String(p.reasonTr ?? '').slice(0, 200),
+        }));
+
+      res.json({
+        answer: String(parsed.answer ?? 'Analiz tamamlandı.').slice(0, 1000),
+        picks: safePicks,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(502).json({
+          error: 'Gemini API anahtarı geçersiz veya yetkisiz. Lütfen Settings > Secrets panelinden kontrol edin.',
+        });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({
+          error: 'Yapay zeka kullanım limitine ulaşıldı. Lütfen biraz sonra tekrar deneyin.',
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Yapay zeka kupon analizi şu anda alınamadı. Lütfen tekrar deneyin.' });
+    }
+  });
+
+  // Profile avatar upload endpoint (silent content check — never described in UI copy)
+  app.post('/api/profile/avatar-check', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = String(body.userId ?? '').trim().slice(0, 80);
+    const dataUrl = sanitizeAvatarDataUrl(body.dataUrl);
+
+    if (!dataUrl) {
+      res.status(400).json({ error: 'Lütfen geçerli bir JPEG, PNG veya WebP görseli seçin.' });
+      return;
+    }
+
+    const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      res.status(400).json({ error: 'Bu görsel formatı desteklenmiyor.' });
+      return;
+    }
+    const mimeType = match[1];
+    const base64Data = match[2];
+
+    if (geminiClient) {
+      try {
+        const interaction = await geminiClient.interactions.create({
+          model: 'gemini-helium',
+          store: false,
+          input: [
+            { type: 'image', mime_type: mimeType, data: base64Data },
+            {
+              type: 'text',
+              text: 'Is this profile avatar image appropriate for a general-audience sports website? Reject nudity, explicit sexual content, suggestive underwear/adult content, graphic violence, or hate symbols. Respond with JSON only.',
+            },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                safe: { type: 'boolean' },
+              },
+              required: ['safe'],
+            },
+          },
+        });
+        const rawText = interaction.output_text?.trim();
+        if (rawText) {
+          const parsed = JSON.parse(rawText) as { safe?: boolean };
+          if (parsed.safe === false) {
+            res.status(422).json({
+              error: 'Bu görsel kullanılamıyor, lütfen başka bir fotoğraf seçin.',
+            });
+            return;
+          }
+        }
+      } catch {
+        // fail open on transient network errors so genuine profile photos keep working
+      }
+    }
+
+    if (userId) {
+      communityStore.avatars[userId] = dataUrl;
+      saveCommunityStore(communityStore);
+    }
+
+    res.json({ ok: true, avatarDataUrl: dataUrl });
+  });
+
+  app.delete('/api/profile/avatar/:userId', (req: Request, res: Response) => {
+    const userId = String(req.params.userId ?? '').trim().slice(0, 80);
+    if (userId && communityStore.avatars[userId]) {
+      delete communityStore.avatars[userId];
+      saveCommunityStore(communityStore);
+    }
+    res.json({ ok: true });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   const distPath = path.resolve(__dirname, 'dist');
 
@@ -2874,11 +4867,11 @@ async function createServer() {
 
   const port = Number(process.env.PORT ?? 3000);
   app.listen(port, '0.0.0.0', () => {
-    console.log(`SkorTürk server running on http://0.0.0.0:${port}`);
+    console.log(`GoleBak server running on http://0.0.0.0:${port}`);
   });
 }
 
 createServer().catch((err) => {
-  console.error('Failed to start SkorTürk server:', err);
+  console.error('Failed to start GoleBak server:', err);
   process.exit(1);
 });

@@ -8,6 +8,10 @@ export type ThemeId = 'light' | 'dark' | 'oled' | 'ocean';
 
 export type Lang = 'tr' | 'en';
 
+export type FontFamilyId = 'jakarta' | 'barlow' | 'system' | 'mono';
+
+export type OddsCountryCode = 'tr' | 'uk' | 'eu' | 'us';
+
 export type BallZone = 'safe' | 'midfield' | 'attack' | 'dangerous' | 'goal_position' | 'goal';
 
 export interface LeagueConfig {
@@ -28,6 +32,7 @@ export interface TeamInfo {
   abbreviation: string;
   primaryColor: string;
   secondaryColor: string;
+  logo?: string;
   score: string;
   scoreNum: number | null;
   winner: boolean;
@@ -203,6 +208,29 @@ export interface XgStats {
   isEstimated: boolean;
 }
 
+export interface MatchWeatherInfo {
+  tempC: number;
+  conditionTr: string;
+  windKmh?: number;
+  humidityPct?: number;
+  source: 'live' | 'unavailable';
+}
+
+export interface MatchInjuryItem {
+  player: string;
+  teamSide: 'home' | 'away';
+  status: string;
+  detail: string;
+}
+
+export interface MatchManagerInfo {
+  teamSide: 'home' | 'away';
+  teamName: string;
+  coachName: string;
+  recentlyChanged: boolean;
+  noteTr: string;
+}
+
 export interface MatchDetailData {
   id: string;
   sport: SportKey;
@@ -229,7 +257,17 @@ export interface MatchDetailData {
   simulation: BallSimulationState;
   dangerLevel: DangerLevel;
   dangerReason?: string;
+  weather?: MatchWeatherInfo | null;
+  injuries?: MatchInjuryItem[];
+  managers?: MatchManagerInfo[];
   fetchedAt: number;
+}
+
+export interface PlayerTransferRecord {
+  season: string;
+  from: string;
+  to: string;
+  fee: string;
 }
 
 export interface PlayerSearchResult {
@@ -245,8 +283,13 @@ export interface PlayerSearchResult {
   clubAbbr: string;
   clubPrimaryColor: string;
   clubSecondaryColor: string;
+  clubLogo?: string;
   country: string;
   active: boolean;
+  marketValue?: string;
+  age?: number;
+  transfers?: PlayerTransferRecord[];
+  searchRank?: number;
 }
 
 export interface ScoreboardResponse {
@@ -261,19 +304,257 @@ export interface ScoreboardResponse {
 export interface LocalUser {
   id: string;
   name: string;
+  username: string;
   email: string;
   passwordHash: string;
   salt: string;
   favoriteColor: string;
+  avatarDataUrl?: string;
   createdAt: string;
 }
 
 export interface PublicUser {
   id: string;
   name: string;
+  username: string;
   email: string;
   favoriteColor: string;
+  avatarDataUrl?: string;
   createdAt: string;
+  loyaltyPoints?: number;
+  arenaPoints?: number;
+  arenaWonCoupons?: number;
+  arenaLostCoupons?: number;
+  arenaWonMatches?: number;
+  arenaLostMatches?: number;
+  isPremium?: boolean;
+}
+
+export type ArenaPickValue =
+  | 'MS 1'
+  | 'MS X'
+  | 'MS 2'
+  | '1X'
+  | '12'
+  | 'X2'
+  | 'İY 1'
+  | 'İY X'
+  | 'İY 2'
+  | '1.5 Alt'
+  | '1.5 Üst'
+  | '2.5 Alt'
+  | '2.5 Üst'
+  | '3.5 Alt'
+  | '3.5 Üst'
+  | 'KG Var'
+  | 'KG Yok'
+  | '1/1'
+  | '1/X'
+  | '1/2'
+  | 'X/1'
+  | 'X/X'
+  | 'X/2'
+  | '2/1'
+  | '2/X'
+  | '2/2'
+  | '0-1 Gol'
+  | '2-3 Gol'
+  | '4-5 Gol'
+  | '6+ Gol'
+  | 'H1 (-1)'
+  | 'HX (-1)'
+  | 'H2 (+1)';
+
+export interface TeamSearchResult {
+  id: string;
+  name: string;
+  shortName: string;
+  abbreviation: string;
+  sport: SportKey;
+  league: string;
+  leagueName: string;
+  primaryColor: string;
+  secondaryColor: string;
+  logo?: string;
+}
+
+export interface TeamScheduleMatch {
+  id: string;
+  date: string;
+  leagueName: string;
+  homeName: string;
+  awayName: string;
+  homeAbbr: string;
+  awayAbbr: string;
+  homeColor: string;
+  awayColor: string;
+  homeLogo?: string;
+  awayLogo?: string;
+  homeScore: string | null;
+  awayScore: string | null;
+  state: MatchState;
+  statusText: string;
+  isHome: boolean;
+  result?: 'W' | 'D' | 'L';
+}
+
+export interface TeamSquadPlayer {
+  id: string;
+  name: string;
+  jersey: string;
+  position: string;
+  age?: number;
+}
+
+export interface TeamNewsItem {
+  id: string;
+  title: string;
+  summary: string;
+  dateLabel: string;
+  source: string;
+}
+
+export interface TeamScheduleResponse {
+  team: TeamSearchResult;
+  recordSummary?: string;
+  standingSummary?: string;
+  coachName?: string;
+  formation?: string;
+  pointsPerGame?: number;
+  leagueRank?: number;
+  standings?: StandingsEntryRow[];
+  squad?: TeamSquadPlayer[];
+  news?: TeamNewsItem[];
+  previousMatches: TeamScheduleMatch[];
+  upcomingMatches: TeamScheduleMatch[];
+}
+
+export type ArenaLegStatus = 'pending' | 'won' | 'lost';
+export type ArenaCouponStatus = 'pending' | 'won' | 'lost';
+
+export interface ArenaCouponLeg {
+  matchId: string;
+  leagueName: string;
+  homeName: string;
+  awayName: string;
+  pick: ArenaPickValue;
+  odds: number;
+  status: ArenaLegStatus;
+  finalScore?: string;
+}
+
+export interface ArenaCoupon {
+  id: string;
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  title?: string;
+  note?: string;
+  legs: ArenaCouponLeg[];
+  totalOdds: number;
+  status: ArenaCouponStatus;
+  pointsAwarded: number;
+  createdAt: string;
+  isPremium?: boolean;
+  authorWonCoupons?: number;
+  authorLostCoupons?: number;
+  authorWonMatches?: number;
+  authorLostMatches?: number;
+}
+
+export interface ArenaLeaderboardEntry {
+  rank: number;
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  arenaPoints: number;
+  totalCoupons: number;
+  wonCoupons: number;
+  lostCoupons: number;
+  pendingCoupons: number;
+  wonMatches: number;
+  lostMatches: number;
+  isPremium: boolean;
+}
+
+export interface ArenaUserStats {
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  arenaPoints: number;
+  loyaltyPoints: number;
+  totalCoupons: number;
+  wonCoupons: number;
+  lostCoupons: number;
+  pendingCoupons: number;
+  wonMatches: number;
+  lostMatches: number;
+  isPremium: boolean;
+  arenaRank: number | null;
+  loyaltyRank: number | null;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  matchId: string;
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  text: string;
+  createdAt: string;
+  isPremium?: boolean;
+  filtered?: boolean;
+}
+
+export interface ForumPostItem {
+  id: string;
+  matchId: string;
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  prediction: 'MS 1' | 'MS X' | 'MS 2' | '2.5 Üst' | '2.5 Alt' | 'KG Var' | 'Diğer';
+  scoreGuess?: string;
+  comment: string;
+  createdAt: string;
+  isPremium?: boolean;
+  likes: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  username: string;
+  color: string;
+  avatarDataUrl?: string;
+  loyaltyPoints: number;
+  chatCount: number;
+  forumCount: number;
+  isPremium: boolean;
+}
+
+export interface NewsArticleItem {
+  id: string;
+  title: string;
+  summary: string;
+  category: string;
+  dateLabel: string;
+  source: string;
+  imageKey?: 'var_tech' | 'champions_night' | 'transfer_stadium';
+  highlights: string[];
+}
+
+export interface CupScheduleInfo {
+  slug: string;
+  name: string;
+  country: string;
+  countryCode: string;
+  nextDateLabel: string;
+  noteTr: string;
 }
 
 export interface UserPreferences {
@@ -283,6 +564,10 @@ export interface UserPreferences {
   autoRefresh: boolean;
   soundEnabled: boolean;
   showDangerAlerts: boolean;
+  fontFamily?: FontFamilyId;
+  oddsCountry?: OddsCountryCode;
+  showBettingBulletin?: boolean;
+  brightness?: number;
 }
 
 export interface StandingsEntryRow {
@@ -292,6 +577,7 @@ export interface StandingsEntryRow {
   abbreviation: string;
   primaryColor: string;
   secondaryColor: string;
+  logo?: string;
   played: number;
   wins: number;
   draws: number;
@@ -320,4 +606,3 @@ export interface LeagueStandingsResponse {
   groups: StandingsGroup[];
   fetchedAt: number;
 }
-

@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Megaphone, X, CheckCircle2 } from 'lucide-react';
 import type { Lang } from '../types/match';
 import { UI_TEXT } from '../utils/i18n';
+import { db } from '../lib/firebase';
+import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 
 interface AdSlotCardProps {
   variant: 'sidebar' | 'banner' | 'top';
@@ -21,11 +23,12 @@ export function AdSlotCard({ variant, lang, onContact }: AdSlotCardProps) {
   if (variant === 'sidebar') {
     return (
       <div
-        className="mt-3 rounded-xl border-2 border-dashed p-4 text-center space-y-2.5"
+        className="mt-3 rounded-xl border-2 border-dashed p-4 text-center space-y-2.5 cursor-pointer transition-opacity hover:opacity-95"
         style={{
           backgroundColor: 'var(--accent-brand-soft)',
           borderColor: 'var(--accent-brand)',
         }}
+        onClick={() => onContact(placement)}
       >
         <div
           className="text-[10px] font-extrabold tracking-wider uppercase"
@@ -49,7 +52,10 @@ export function AdSlotCard({ variant, lang, onContact }: AdSlotCardProps) {
         </p>
         <button
           type="button"
-          onClick={() => onContact(placement)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onContact(placement);
+          }}
           className="w-full py-2.5 px-3 rounded-lg text-xs font-bold text-white cursor-pointer transition-opacity hover:opacity-90"
           style={{ backgroundColor: 'var(--accent-brand)' }}
         >
@@ -64,11 +70,12 @@ export function AdSlotCard({ variant, lang, onContact }: AdSlotCardProps) {
     <div
       className={`rounded-xl border-2 border-dashed px-4 ${
         isTop ? 'py-4' : 'py-3.5'
-      } flex flex-wrap items-center justify-between gap-3`}
+      } flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-opacity hover:opacity-95`}
       style={{
         backgroundColor: isTop ? 'var(--accent-brand-soft)' : 'var(--bg-surface)',
         borderColor: isTop ? 'var(--accent-brand)' : 'var(--border-strong)',
       }}
+      onClick={() => onContact(placement)}
     >
       <div className="flex items-center gap-3 min-w-0">
         <div
@@ -92,7 +99,10 @@ export function AdSlotCard({ variant, lang, onContact }: AdSlotCardProps) {
 
       <button
         type="button"
-        onClick={() => onContact(placement)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onContact(placement);
+        }}
         className="w-full sm:w-auto px-4 py-2.5 rounded-lg text-xs font-bold text-white cursor-pointer whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
         style={{ backgroundColor: 'var(--accent-brand)' }}
       >
@@ -132,6 +142,15 @@ export function AdContactModal({ defaultPlacement, lang, onClose }: AdContactMod
         setError(data.error ?? (lang === 'en' ? 'Could not send request.' : 'Talep gönderilemedi.'));
         return;
       }
+
+      await addDoc(collection(db, 'adInquiries'), {
+        name,
+        email,
+        placement,
+        message,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+
       setSubmitted(true);
     } catch {
       setError(lang === 'en' ? 'Connection error.' : 'Bağlantı hatası oluştu.');
@@ -161,7 +180,7 @@ export function AdContactModal({ defaultPlacement, lang, onClose }: AdContactMod
           style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
         >
           <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-            {lang === 'en' ? 'Advertise on SkorTürk' : 'SkorTürk Reklam & İletişim'}
+            {lang === 'en' ? 'Advertise on GoleBak' : 'GoleBak Reklam & İletişim'}
           </h2>
           <button
             type="button"

@@ -1,6 +1,6 @@
 {
-  "name": "Matchly",
-  "description": "Dünya genelinde ligler ve kupalar için canlı maç skorları, kesintisiz saniyeli sayaç, kırmızı gol pozisyonu uyarıları, bahis oranları, kazanma yüzdeleri, xG, kadrolar ve oyuncu arama platformu.",
+  "name": "GoleBak",
+  "description": "2026 yılında kurulan GoleBak; 125'ten fazla lig ve kupa, 5 spor branşı ve 7/24 canlı takip sunan yeni nesil gelişmiş spor platformudur.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

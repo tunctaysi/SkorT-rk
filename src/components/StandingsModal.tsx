@@ -522,6 +522,7 @@ export function StandingsModal({
                                 secondaryColor={row.secondaryColor}
                                 abbreviation={row.abbreviation}
                                 name={row.teamName}
+                                logo={row.logo}
                                 size="sm"
                               />
                               <span

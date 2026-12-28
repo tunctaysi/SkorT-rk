@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalStringArray(data, key, maxSize) {
+      return !(key in data) || (
+        data[key] is list &&
+        data[key].size() <= maxSize &&
+        (data[key].size() == 0 || (data[key][0] is string && data[key][0].size() <= 128))
+      );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return (
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        isValidString(data.uid, 1, 128) &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidString(data.email, 3, 254) &&
+        data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        isValidString(data.username, 3, 24) &&
+        isValidString(data.displayName, 1, 60) &&
+        isValidString(data.favoriteColor, 4, 7) &&
+        data.favoriteColor.matches('^#[0-9A-Fa-f]{6}$') &&
+        isValidOptionalStringArray(data, 'favoriteMatches', 50) &&
+        isValidOptionalStringArray(data, 'favoriteLeagues', 30) &&
+        (!('theme' in data) || (data.theme is string && data.theme.size() <= 16 && data.theme in ['dark', 'light', 'pitch', 'slate'])) &&
+        (!('lang' in data) || (data.lang is string && data.lang.size() <= 4 && data.lang in ['tr', 'en'])) &&
+        (!('fontFamily' in data) || (data.fontFamily is string && data.fontFamily.size() <= 16 && data.fontFamily in ['jakarta', 'barlow', 'system', 'mono'])) &&
+        (!('oddsCountry' in data) || (data.oddsCountry is string && data.oddsCountry.size() <= 4 && data.oddsCountry in ['tr', 'uk', 'eu', 'us'])) &&
+        (!('soundEnabled' in data) || data.soundEnabled is bool) &&
+        (!('showDangerAlerts' in data) || data.showDangerAlerts is bool) &&
+        (!('showBettingBulletin' in data) || data.showBettingBulletin is bool) &&
+        (!('brightness' in data) || (data.brightness is number && data.brightness >= 70 && data.brightness <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp
+      );
+    }
+
+    function isValidSavedCoupon(data, userId) {
+      return (
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        isValidString(data.ownerId, 1, 128) &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidString(data.dateStr, 8, 8) &&
+        data.dateStr.matches('^[0-9]{8}$') &&
+        data.riskMode is string &&
+        data.riskMode.size() <= 16 &&
+        data.riskMode in ['banko', 'riskli', 'surpriz', 'bonus'] &&
+        data.stake is number && data.stake >= 0 && data.stake <= 1000000 &&
+        data.totalOdds is number && data.totalOdds >= 1 && data.totalOdds <= 10000000 &&
+        data.avgConfidence is number && data.avgConfidence >= 0 && data.avgConfidence <= 100 &&
+        data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 30 &&
+        isValidString(data.summary, 1, 400) &&
+        data.createdAt is timestamp
+      );
+    }
+
+    function ownsParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // Owner-only user profile (contains email PII -> strict owner-only get, no list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if (
+        isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().keys().hasAll(['uid', 'email', 'username', 'displayName', 'favoriteColor', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'uid', 'email', 'username', 'displayName', 'favoriteColor',
+          'favoriteMatches', 'favoriteLeagues',
+          'theme', 'lang', 'fontFamily', 'oddsCountry',
+          'soundEnabled', 'showDangerAlerts', 'showBettingBulletin', 'brightness',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isValidUserProfile(incoming(), userId)
+      );
+
+      allow update: if (
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'favoriteColor', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favoriteMatches', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favoriteLeagues', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favoriteMatches', 'favoriteLeagues', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'theme', 'lang', 'fontFamily', 'oddsCountry',
+            'soundEnabled', 'showDangerAlerts', 'showBettingBulletin', 'brightness', 'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Subcollection: user-scoped saved coupons (Master Gate enforced)
+      match /savedCoupons/{couponId} {
+        allow get: if isValidId(userId) && isValidId(couponId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if (
+          isValidId(userId) &&
+          isValidId(couponId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'dateStr', 'riskMode', 'stake',
+            'totalOdds', 'avgConfidence', 'itemCount', 'summary', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'dateStr', 'riskMode', 'stake',
+            'totalOdds', 'avgConfidence', 'itemCount', 'summary', 'createdAt'
+          ]) &&
+          incoming().createdAt == request.time &&
+          isValidSavedCoupon(incoming(), userId) &&
+          ownsParentUser(userId)
+        );
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(couponId) && isOwner(userId) && existing().ownerId == request.auth.uid && ownsParentUser(userId);
+      }
+    }
+  }
+}

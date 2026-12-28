@@ -11,6 +11,7 @@ interface MatchRowProps {
   lang: Lang;
   isFavorite: boolean;
   showDangerAlerts: boolean;
+  showBettingBulletin?: boolean;
   onToggleFavorite: (matchId: string) => void;
   onSelectMatch: (match: MatchSummaryCard) => void;
 }
@@ -22,6 +23,7 @@ export function MatchRow({
   lang,
   isFavorite,
   showDangerAlerts,
+  showBettingBulletin = true,
   onToggleFavorite,
   onSelectMatch,
 }: MatchRowProps) {
@@ -241,6 +243,7 @@ export function MatchRow({
                 secondaryColor={match.home.secondaryColor}
                 abbreviation={match.home.abbreviation}
                 name={match.home.name}
+                logo={match.home.logo}
                 size="sm"
               />
               <span
@@ -290,6 +293,7 @@ export function MatchRow({
                 secondaryColor={match.away.secondaryColor}
                 abbreviation={match.away.abbreviation}
                 name={match.away.name}
+                logo={match.away.logo}
                 size="sm"
               />
               <span
@@ -388,7 +392,8 @@ export function MatchRow({
         </div>
       )}
 
-      {/* Bottom strip: Basic Odds + Tip + Win Probabilities % */}
+      {/* Bottom strip: Basic Odds + Tip + Win Probabilities % (hidden when betting bulletin is OFF) */}
+      {showBettingBulletin && (
       <div
         className="mt-2 pt-2 border-t flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11px]"
         style={{ borderColor: 'color-mix(in srgb, var(--border-hairline) 75%, transparent)' }}
@@ -488,6 +493,7 @@ export function MatchRow({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

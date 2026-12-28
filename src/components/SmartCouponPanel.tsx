@@ -16,10 +16,12 @@ import {
   ShieldCheck,
   Zap,
   Sparkles,
+  Bot,
+  Send,
 } from 'lucide-react';
 import type { Lang, MatchSummaryCard, SportKey } from '../types/match';
 import { formatDateParam, shiftDate } from '../utils/formatters';
-import { UI_TEXT, getSportLabel } from '../utils/i18n';
+import { getSportLabel } from '../utils/i18n';
 import {
   COUPON_MODE_META,
   buildDailyCoupon,
@@ -32,6 +34,8 @@ import {
 } from '../utils/couponEngine';
 import { TeamColorBadge } from './TeamColorBadge';
 import { CountryFlag } from './CountryFlag';
+import { useFirebaseAuth } from '../context/FirebaseContext';
+import { deleteCloudCoupon, saveCloudCoupon } from '../lib/firestoreSync';
 
 interface SmartCouponPanelProps {
   matches: MatchSummaryCard[];
@@ -59,18 +63,29 @@ function getModeIcon(mode: CouponRiskMode) {
   }
 }
 
-function getDayLabel(dateStr: string, todayStr: string, lang: Lang): string {
-  const t = UI_TEXT[lang];
-  if (dateStr === todayStr) return t.today;
-  if (dateStr === shiftDate(todayStr, -1)) return t.yesterday;
-  if (dateStr === shiftDate(todayStr, 1)) return t.tomorrow;
+function getDayLabelParts(dateStr: string, lang: Lang): { top: string; sub: string } {
   const y = parseInt(dateStr.slice(0, 4), 10);
   const m = parseInt(dateStr.slice(4, 6), 10) - 1;
   const d = parseInt(dateStr.slice(6, 8), 10);
-  return new Date(y, m, d).toLocaleDateString(lang === 'en' ? 'en-US' : 'tr-TR', {
+  const dt = new Date(y, m, d);
+  const top = dt.toLocaleDateString(lang === 'en' ? 'en-US' : 'tr-TR', {
     day: 'numeric',
     month: 'short',
   });
+  const sub = `${String(d).padStart(2, '0')}.${String(m + 1).padStart(2, '0')}`;
+  return { top, sub };
+}
+
+interface AiCouponResponse {
+  answer: string;
+  picks: Array<{
+    matchId: string;
+    market: string;
+    pick: string;
+    odds: number;
+    confidence: number;
+    reasonTr: string;
+  }>;
 }
 
 function cleanTeam(name: string): string {
@@ -87,6 +102,7 @@ export function SmartCouponPanel({
   onSwitchToSoccerToday,
   onSelectMatch,
 }: SmartCouponPanelProps) {
+  const { firebaseUser } = useFirebaseAuth();
   const isEn = lang === 'en';
   const [riskMode, setRiskMode] = useState<CouponRiskMode>('banko');
   const [targetCount, setTargetCount] = useState<number>(COUPON_MODE_META.banko.defaultCount);
@@ -97,6 +113,10 @@ export function SmartCouponPanel({
   const [copied, setCopied] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [savedCoupons, setSavedCoupons] = useState<SavedCoupon[]>(() => loadSavedCoupons());
+  const [aiQuestion, setAiQuestion] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiCouponResponse | null>(null);
 
   const activeMeta = COUPON_MODE_META[riskMode];
   const todayStr = formatDateParam(new Date());
@@ -104,6 +124,65 @@ export function SmartCouponPanel({
     () => [-1, 0, 1, 2].map((off) => shiftDate(todayStr, off)),
     [todayStr]
   );
+
+  const handleAskAi = async (customPrompt?: string) => {
+    const q = (customPrompt ?? aiQuestion).trim();
+    if (q.length < 3 || aiBusy) return;
+    setAiQuestion(q);
+    setAiBusy(true);
+    setAiError(null);
+    try {
+      const compactMatches = matches.slice(0, 24).map((m) => ({
+        id: m.id,
+        home: cleanTeam(m.home.name),
+        away: cleanTeam(m.away.name),
+        league: m.leagueName,
+        state: m.state,
+        odds: m.odds,
+        winProb: m.winProb,
+      }));
+      const res = await fetch('/api/ai-coupon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q, riskMode, matches: compactMatches }),
+      });
+      const data = (await res.json()) as AiCouponResponse & { error?: string };
+      if (!res.ok || data.error) {
+        setAiError(data.error ?? 'Yapay zeka yanıtı alınamadı.');
+        return;
+      }
+      setAiResult(data);
+    } catch {
+      setAiError('Yapay zeka servisine şu anda ulaşılamıyor.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const applyAiPicksToCoupon = () => {
+    if (!aiResult || !aiResult.picks.length) return;
+    const mapped: CouponPickCandidate[] = [];
+    for (const p of aiResult.picks) {
+      const match = matches.find((m) => m.id === p.matchId);
+      if (!match) continue;
+      mapped.push({
+        id: `ai:${match.id}:${p.pick}`,
+        matchId: match.id,
+        match,
+        market: p.market || 'MS',
+        pick: p.pick,
+        odds: Number(p.odds) > 1 ? Number(p.odds) : 1.45,
+        oddsEstimated: false,
+        confidence: Math.min(92, Math.max(15, Number(p.confidence) || 65)),
+        scoreValue: 100,
+        reasonTr: p.reasonTr || 'Yapay zeka istatistik analizi.',
+        reasonEn: p.reasonTr || 'AI statistical analysis.',
+      });
+    }
+    if (mapped.length > 0) {
+      setManualItems(mapped);
+    }
+  };
 
   useEffect(() => {
     setManualItems(null);
@@ -212,6 +291,18 @@ export function SmartCouponPanel({
     const next = [newCoupon, ...savedCoupons].slice(0, 15);
     setSavedCoupons(next);
     saveCouponList(next);
+    if (firebaseUser && firebaseUser.emailVerified) {
+      saveCloudCoupon(firebaseUser.uid, {
+        id: newCoupon.id,
+        dateStr: newCoupon.dateStr,
+        riskMode: newCoupon.riskMode,
+        stake: newCoupon.stake,
+        totalOdds: newCoupon.totalOdds,
+        avgConfidence: newCoupon.avgConfidence,
+        itemCount: newCoupon.items.length,
+        summary: newCoupon.items.map((it) => `${it.homeName} (${it.pick})`).join(' · '),
+      }).catch(() => {});
+    }
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 2000);
   };
@@ -220,6 +311,9 @@ export function SmartCouponPanel({
     const next = savedCoupons.filter((c) => c.id !== id);
     setSavedCoupons(next);
     saveCouponList(next);
+    if (firebaseUser && firebaseUser.emailVerified) {
+      deleteCloudCoupon(firebaseUser.uid, id).catch(() => {});
+    }
   };
 
   const getConfidenceColor = (pct: number) => {
@@ -307,6 +401,124 @@ export function SmartCouponPanel({
           </div>
         </div>
 
+        {/* Interactive AI Coupon Assistant (Gemini server-side) */}
+        <div
+          className="rounded-xl border p-4 space-y-3"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+              <Bot className="w-4 h-4 text-red-600 dark:text-red-500" aria-hidden="true" />
+              <span>{isEn ? 'Ask AI for a Custom Coupon' : 'Yapay Zekaya Soru Sor, Kupon Hazırlat'}</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                '1.60 - 1.95 arası banko kupon öner',
+                'Bugünün en mantıklı KG Var maçları',
+                'Sürpriz oranı yüksek 3 maç seç',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAskAi(preset)}
+                  disabled={aiBusy || matches.length === 0}
+                  className="px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAskAi();
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={aiQuestion}
+              onChange={(e) => setAiQuestion(e.target.value)}
+              placeholder={
+                isEn
+                  ? 'e.g. Build a safe 1.75 odds double from today’s matches...'
+                  : 'Örn: Bugünün maçlarından 1.80 oranlı güvenli 2 maçlık kupon yap...'
+              }
+              className="flex-1 min-w-0 px-3 py-2.5 rounded-lg border text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-500"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-primary)',
+              }}
+            />
+            <button
+              type="submit"
+              disabled={aiBusy || aiQuestion.trim().length < 3 || matches.length === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-extrabold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{aiBusy ? 'Hazırlanıyor...' : 'Sor & Oluştur'}</span>
+            </button>
+          </form>
+
+          {aiError && (
+            <div className="text-xs font-semibold text-red-500">{aiError}</div>
+          )}
+
+          {aiResult && (
+            <div
+              className="rounded-lg border p-3.5 space-y-2.5"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+            >
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                {aiResult.answer}
+              </p>
+              {aiResult.picks.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {aiResult.picks.map((p, i) => (
+                      <div
+                        key={`${p.matchId}-${i}`}
+                        className="px-2.5 py-2 rounded-lg border text-[11px] flex items-center justify-between gap-2"
+                        style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {p.pick}
+                          </div>
+                          <div className="truncate" style={{ color: 'var(--text-muted)' }}>
+                            {p.reasonTr}
+                          </div>
+                        </div>
+                        <span className="font-mono-tabular font-extrabold text-emerald-500 shrink-0">
+                          {Number(p.odds).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={applyAiPicksToCoupon}
+                    className="px-3.5 py-2 rounded-lg text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Önerilen Maçları Kuponuma Aktar
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* 4 Coupon Type Cards: Banko / Riskli / Sürpriz (75+) / Bonus (Çok Büyük Oran) */}
         <div className="space-y-3 pt-1">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -338,7 +550,7 @@ export function SmartCouponPanel({
                         className="font-mono-tabular text-[10px] font-extrabold px-1.5 py-0.5 rounded text-white shrink-0"
                         style={{ backgroundColor: meta.accentColor }}
                       >
-                        {modeId === 'surpriz' ? '75+ ORAN' : 'DEV ORAN'}
+                        {modeId === 'banko' ? '1.50-2.00' : modeId === 'surpriz' ? '75+ ORAN' : 'DEV ORAN'}
                       </span>
                     )}
                   </div>
@@ -359,19 +571,21 @@ export function SmartCouponPanel({
               </span>
               {dayOptions.map((d) => {
                 const active = d === date;
+                const parts = getDayLabelParts(d, lang);
                 return (
                   <button
                     key={d}
                     type="button"
                     onClick={() => onChangeDate(d)}
-                    className="px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg border cursor-pointer whitespace-nowrap flex flex-col items-center leading-tight min-w-[58px]"
                     style={{
                       backgroundColor: active ? activeMeta.accentColor : 'var(--bg-subtle)',
                       borderColor: active ? activeMeta.accentColor : 'var(--border-hairline)',
                       color: active ? '#FFFFFF' : 'var(--text-secondary)',
                     }}
                   >
-                    {getDayLabel(d, todayStr, lang)}
+                    <span className="text-[11px] font-extrabold">{parts.top}</span>
+                    <span className="text-[9.5px] font-mono-tabular opacity-85">{parts.sub}</span>
                   </button>
                 );
               })}
@@ -585,6 +799,7 @@ export function SmartCouponPanel({
                               secondaryColor={item.match.home.secondaryColor}
                               abbreviation={item.match.home.abbreviation}
                               name={cleanTeam(item.match.home.name)}
+                              logo={item.match.home.logo}
                               size="sm"
                             />
                             <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -602,6 +817,7 @@ export function SmartCouponPanel({
                               secondaryColor={item.match.away.secondaryColor}
                               abbreviation={item.match.away.abbreviation}
                               name={cleanTeam(item.match.away.name)}
+                              logo={item.match.away.logo}
                               size="sm"
                             />
                             <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -765,6 +981,60 @@ export function SmartCouponPanel({
                   : '-'}
               </span>
             </div>
+
+            {/* System Bet Summary (Sistem Oranları & Tahmini Kazanç) */}
+            {activeItems.length >= 3 && (
+              <div
+                className="rounded-xl border p-3 space-y-2"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div
+                  className="text-xs font-extrabold flex items-center justify-between"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span>Sistem Kupon Hesaplama (Sistem 2-3-4...)</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400">Kombinasyon</span>
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {(() => {
+                    const oddsList = activeItems.map((i) => i.odds);
+                    const getCombs = (arr: number[], k: number): number[][] => {
+                      if (k === 0) return [[]];
+                      if (arr.length === 0) return [];
+                      const [h, ...t] = arr;
+                      return [...getCombs(t, k - 1).map((c) => [h, ...c]), ...getCombs(t, k)];
+                    };
+                    const res = [];
+                    for (let k = 2; k < activeItems.length; k++) {
+                      const combos = getCombs(oddsList, k);
+                      const sum = combos.reduce((acc, combo) => acc + combo.reduce((p, o) => p * o, 1), 0);
+                      const est = sum * Math.max(0, stake);
+                      res.push(
+                        <div
+                          key={k}
+                          className="flex items-center justify-between text-xs py-1 border-b last:border-b-0"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
+                          <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            Sistem {k} ({combos.length} Kolon)
+                          </span>
+                          <span
+                            className="font-mono-tabular font-extrabold"
+                            style={{ color: activeMeta.accentColor }}
+                          >
+                            {sum.toFixed(2)} Oran · {est.toFixed(0)} TL
+                          </span>
+                        </div>
+                      );
+                    }
+                    return res;
+                  })()}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <button

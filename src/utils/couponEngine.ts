@@ -62,10 +62,10 @@ export const COUPON_MODE_META: Record<
     labelEn: 'Banker Coupon',
     shortTr: 'Banko',
     shortEn: 'Banker',
-    descTr: 'Net gelmesi beklenen, istatistiksel ihtimali en yüksek maçlar',
-    descEn: 'Highest-probability picks with lowest risk',
-    defaultCount: 3,
-    targetMinOdds: null,
+    descTr: 'Yüksek ihtimalli, 1.50 – 2.00 oran bandına yakın ideal kazanç kuponu',
+    descEn: 'High-probability picks targeting 1.50 – 2.00 combined multiplier odds',
+    defaultCount: 2,
+    targetMinOdds: 1.5,
     accentColor: '#16A34A',
     softBg: 'rgba(22, 163, 74, 0.12)',
   },
@@ -107,7 +107,7 @@ export const COUPON_MODE_META: Record<
   },
 };
 
-const SAVED_COUPONS_KEY = 'skorturk_saved_coupons_v1';
+const SAVED_COUPONS_KEY = 'golebak_saved_coupons_v1';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -392,13 +392,15 @@ export function analyzeMatchForCoupon(match: MatchSummaryCard): MatchCouponAnaly
     const scored = candidates.map((c) => {
       let s = 0;
       if (mode === 'banko') {
-        // Net gelicek: ultra high confidence, moderate safe odds, penalize risky markets
+        // High probability + realistic multiplier odds (target individual legs ~1.25-1.55 so 2-3 legs hit 1.50-2.00)
         const htftPenalty = c.market === 'İY/MS' ? -100 : 0;
         const drawPenalty = c.pick.includes('MS X') ? -30 : 0;
+        const idealRangeBonus = c.odds >= 1.25 && c.odds <= 1.65 ? 18 : c.odds < 1.15 ? -10 : -4;
         s =
-          c.confidence * 1.65 -
-          Math.abs(c.odds - 1.30) * 18 +
-          (c.oddsEstimated ? -2 : 5) +
+          c.confidence * 1.45 +
+          idealRangeBonus -
+          Math.abs(c.odds - 1.42) * 20 +
+          (c.oddsEstimated ? -2 : 6) +
           htftPenalty +
           drawPenalty;
       } else if (mode === 'riskli') {
@@ -516,18 +518,21 @@ export function buildDailyCoupon(params: {
 
     // Step 1: Try upgrading existing legs to slightly higher-odds candidates on the same match
     if (total < meta.targetMinOdds) {
+      const maxLegOdd = riskMode === 'banko' ? 2.0 : riskMode === 'bonus' ? 22 : 9;
       for (let i = 0; i < selected.length && total < meta.targetMinOdds; i += 1) {
         const cur = selected[i];
         const analysis = analyses.find((a) => a.match.id === cur.matchId);
         if (!analysis) continue;
         const higherOptions = analysis.candidates
-          .filter((c) => c.odds > cur.odds && c.odds <= (riskMode === 'bonus' ? 22 : 9))
-          .sort((a, b) => b.odds - a.odds);
+          .filter((c) => c.odds > cur.odds && c.odds <= maxLegOdd && (riskMode !== 'banko' || c.confidence >= 52))
+          .sort((a, b) => (riskMode === 'banko' ? b.confidence - a.confidence : b.odds - a.odds));
         if (higherOptions.length > 0) {
           const picked =
-            riskMode === 'bonus'
-              ? higherOptions[0]
-              : higherOptions.find((o) => o.odds >= 2.6 && o.odds <= 5.5) ?? higherOptions[0];
+            riskMode === 'banko'
+              ? higherOptions.find((o) => o.odds >= 1.35 && o.odds <= 1.85) ?? higherOptions[0]
+              : riskMode === 'bonus'
+                ? higherOptions[0]
+                : higherOptions.find((o) => o.odds >= 2.6 && o.odds <= 5.5) ?? higherOptions[0];
           selected[i] = picked;
           total = calcTotal(selected);
         }
@@ -592,8 +597,8 @@ export function formatCouponShareText(params: {
 
   const header =
     lang === 'en'
-      ? `SkorTürk · ${modeLabel}`
-      : `SkorTürk · ${modeLabel}`;
+      ? `GoleBak · ${modeLabel}`
+      : `GoleBak · ${modeLabel}`;
 
   const lines = items.map(
     (it, i) =>

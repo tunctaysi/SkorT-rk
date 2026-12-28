@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
-import type { ThemeId } from '../types/match';
+import type { FontFamilyId, ThemeId } from '../types/match';
 
-export function useThemeSync(theme: ThemeId) {
+export function useThemeSync(theme: ThemeId, fontFamily: FontFamilyId = 'jakarta') {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('theme-light', 'theme-dark', 'theme-oled', 'theme-ocean', 'dark');
@@ -10,4 +10,8 @@ export function useThemeSync(theme: ThemeId) {
       root.classList.add('dark');
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.font = fontFamily;
+  }, [fontFamily]);
 }

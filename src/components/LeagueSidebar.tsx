@@ -1,20 +1,27 @@
-import { useMemo, useState } from 'react';
-import { ChevronDown, Search, Star, Trophy, X } from 'lucide-react';
-import type { Lang, LeagueConfig, MatchSummaryCard } from '../types/match';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Search, Star, Trophy, X, ArrowRight, Shield, Users } from 'lucide-react';
+import type { Lang, LeagueConfig, MatchSummaryCard, TeamSearchResult } from '../types/match';
 import { UI_TEXT, getRegionLabel } from '../utils/i18n';
-import { AdSlotCard } from './AdSlotCard';
+import { MOST_SEARCHED_PLAYERS } from '../data/featuredPlayers';
+import { SidebarAdBanner } from './SidebarAdBanner';
 import { CountryFlag } from './CountryFlag';
+import { TeamColorBadge } from './TeamColorBadge';
 
 interface LeagueSidebarProps {
   leagues: LeagueConfig[];
   matches: MatchSummaryCard[];
   selectedLeague: string | null;
   favoriteLeagues: string[];
+  favoriteTeams: TeamSearchResult[];
   mode?: 'leagues' | 'cups' | 'all';
   lang: Lang;
   onSelectLeague: (slug: string | null) => void;
   onToggleFavoriteLeague: (leagueKey: string) => void;
+  onToggleFavoriteTeam: (team: TeamSearchResult) => void;
+  onSelectTeam: (team: TeamSearchResult) => void;
+  onJumpToPlayers: (query: string) => void;
   onOpenAdContact: (placement: string) => void;
+  isPremium?: boolean;
 }
 
 const LEAGUE_REGION_TABS = ['Tümü', 'Türkiye', 'Avrupa', 'Amerika', 'Dünya'] as const;
@@ -30,9 +37,27 @@ const PINNED_COUNTRY_ORDER = [
   'Fransa',
 ];
 
+const MAJOR_COUNTRY_RANK: Record<string, number> = {
+  'Türkiye': 0,
+  'Avrupa': 1,
+  'İngiltere': 2,
+  'İspanya': 3,
+  'İtalya': 4,
+  'Almanya': 5,
+  'Fransa': 6,
+  'Portekiz': 7,
+  'Hollanda': 8,
+  'Belçika': 9,
+  'Dünya': 10,
+  'Brezilya': 11,
+  'Arjantin': 12,
+  'Suudi Arabistan': 13,
+};
+
 function compareCountries(a: string, b: string): number {
-  if (a === 'Türkiye' && b !== 'Türkiye') return -1;
-  if (b === 'Türkiye' && a !== 'Türkiye') return 1;
+  const ra = MAJOR_COUNTRY_RANK[a] ?? 99;
+  const rb = MAJOR_COUNTRY_RANK[b] ?? 99;
+  if (ra !== rb) return ra - rb;
   return a.localeCompare(b, 'tr');
 }
 
@@ -49,16 +74,67 @@ export function LeagueSidebar({
   matches,
   selectedLeague,
   favoriteLeagues,
+  favoriteTeams,
   mode = 'all',
   lang,
   onSelectLeague,
   onToggleFavoriteLeague,
+  onToggleFavoriteTeam,
+  onSelectTeam,
+  onJumpToPlayers,
   onOpenAdContact,
+  isPremium,
 }: LeagueSidebarProps) {
   const [regionFilter, setRegionFilter] = useState<string>('Tümü');
   const [leagueQuery, setLeagueQuery] = useState<string>('');
   const [expandedCountries, setExpandedCountries] = useState<Record<string, boolean>>({});
+  const [teamResults, setTeamResults] = useState<TeamSearchResult[]>([]);
+  const [teamLoading, setTeamLoading] = useState(false);
   const t = UI_TEXT[lang];
+
+  const trimmedQuery = leagueQuery.trim();
+
+  // Live team search across ESPN (works even if team has NO match today)
+  useEffect(() => {
+    if (trimmedQuery.length < 2) {
+      setTeamResults([]);
+      setTeamLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setTeamLoading(true);
+    const timer = window.setTimeout(() => {
+      fetch(`/api/teams/search?q=${encodeURIComponent(trimmedQuery)}`)
+        .then((res) => res.json())
+        .then((data: { teams?: TeamSearchResult[] }) => {
+          if (!cancelled && Array.isArray(data.teams)) {
+            setTeamResults(data.teams);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setTeamResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setTeamLoading(false);
+        });
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [trimmedQuery]);
+
+  const matchedPlayers = useMemo(() => {
+    if (trimmedQuery.length < 2) return [];
+    const q = trimmedQuery.toLowerCase();
+    return MOST_SEARCHED_PLAYERS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.clubName.toLowerCase().includes(q)
+    ).slice(0, 4);
+  }, [trimmedQuery]);
 
   const counts = useMemo(() => {
     const map = new Map<string, { total: number; live: number }>();
@@ -96,16 +172,20 @@ export function LeagueSidebar({
   }, [leagues, matches, mode]);
 
   const filteredLeagues = useMemo(() => {
-    const q = leagueQuery.trim().toLowerCase();
+    const q = trimmedQuery.toLowerCase();
     return effectiveLeagues.filter((l) => {
       if (regionFilter !== 'Tümü' && l.region !== regionFilter) return false;
+      const stat = counts.get(l.slug) ?? { total: 0, live: 0 };
+      const isSelected = selectedLeague === l.slug;
+      const isFav = favoriteLeagues.includes(`${l.sport}:${l.slug}`);
       if (q) {
         const hay = `${l.country} ${l.name}`.toLowerCase();
         if (!hay.includes(q)) return false;
+        return true;
       }
-      return true;
+      return stat.total > 0 || isSelected || isFav;
     });
-  }, [effectiveLeagues, regionFilter, leagueQuery]);
+  }, [effectiveLeagues, regionFilter, trimmedQuery, counts, selectedLeague, favoriteLeagues]);
 
   const countryGroups = useMemo(() => {
     const byCountry = new Map<string, CountryGroup>();
@@ -132,7 +212,6 @@ export function LeagueSidebar({
       g.leagues.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'tr'));
     }
 
-    // Countries with live/today matches first (Türkiye always #1), then remaining A-Z by country
     list.sort((a, b) => {
       if (a.country === 'Türkiye' && b.country !== 'Türkiye') return -1;
       if (b.country === 'Türkiye' && a.country !== 'Türkiye') return 1;
@@ -146,7 +225,7 @@ export function LeagueSidebar({
   }, [filteredLeagues, counts]);
 
   const isCountryExpanded = (g: CountryGroup): boolean => {
-    if (leagueQuery.trim().length > 0 || regionFilter !== 'Tümü') return true;
+    if (trimmedQuery.length > 0 || regionFilter !== 'Tümü') return true;
     if (g.country in expandedCountries) return expandedCountries[g.country];
     if (g.totalMatches > 0) return true;
     if (g.leagues.some((l) => l.slug === selectedLeague)) return true;
@@ -229,9 +308,9 @@ export function LeagueSidebar({
   };
 
   return (
-    <aside className="w-full lg:w-[272px] shrink-0 self-start lg:sticky lg:top-[72px]">
+    <aside className="w-full lg:w-[278px] shrink-0 self-start lg:sticky lg:top-[72px]">
       <div
-        className="rounded-xl border p-3 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto"
+        className="rounded-xl border p-3 lg:max-h-[calc(100vh-260px)] lg:overflow-y-auto"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-hairline)',
@@ -257,37 +336,163 @@ export function LeagueSidebar({
           )}
         </div>
 
-        {/* Quick country / league search inside sidebar */}
-        {effectiveLeagues.length > 6 && (
-          <div className="relative mb-2.5">
-            <Search
-              className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+        {/* Unified Country / League / Team / Player Search inside Sidebar */}
+        <div className="relative mb-2.5">
+          <Search
+            className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ color: 'var(--text-muted)' }}
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={leagueQuery}
+            onChange={(e) => setLeagueQuery(e.target.value)}
+            placeholder={lang === 'en' ? 'Search country, league, team, player...' : 'Ülke, lig, takım veya oyuncu ara...'}
+            className="w-full pl-8 pr-7 py-2 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--text-primary)',
+            }}
+          />
+          {leagueQuery && (
+            <button
+              type="button"
+              onClick={() => setLeagueQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={leagueQuery}
-              onChange={(e) => setLeagueQuery(e.target.value)}
-              placeholder={lang === 'en' ? 'Filter country or league...' : 'Ülke veya lig ara...'}
-              className="w-full pl-8 pr-7 py-1.5 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+              aria-label="Temizle"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Live Team & Player Search Results */}
+        {trimmedQuery.length >= 2 && (
+          <div className="mb-3 space-y-2.5">
+            {/* Teams (fixtures & previous matches on click!) */}
+            <div
+              className="rounded-lg border p-2 space-y-1.5"
               style={{
-                backgroundColor: 'var(--bg-canvas)',
+                backgroundColor: 'var(--bg-subtle)',
                 borderColor: 'var(--border-hairline)',
-                color: 'var(--text-primary)',
               }}
-            />
-            {leagueQuery && (
+            >
+              <div className="flex items-center justify-between text-[10.5px] font-extrabold px-1" style={{ color: 'var(--text-muted)' }}>
+                <span className="inline-flex items-center gap-1">
+                  <Shield className="w-3 h-3 text-red-500" aria-hidden="true" />
+                  Takımlar (Fikstür &amp; Önceki Maç)
+                </span>
+                {teamLoading && <span>...</span>}
+              </div>
+              {teamResults.length > 0 ? (
+                <div className="space-y-1">
+                  {teamResults.slice(0, 6).map((team) => {
+                    const isFavTeam = favoriteTeams.some(
+                      (ft) => ft.id === team.id && ft.sport === team.sport
+                    );
+                    return (
+                      <div
+                        key={`${team.sport}:${team.league}:${team.id}`}
+                        className="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-1.5 text-xs transition-colors"
+                        style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectTeam(team)}
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer hover:opacity-90"
+                        >
+                          <TeamColorBadge
+                            name={team.name}
+                            abbreviation={team.abbreviation}
+                            primaryColor={team.primaryColor}
+                            secondaryColor={team.secondaryColor}
+                            logo={team.logo}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold truncate">{team.name}</div>
+                            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {team.leagueName}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFavoriteTeam(team);
+                            }}
+                            className="p-1 rounded-md cursor-pointer hover:opacity-80"
+                            aria-label={isFavTeam ? `${team.name} favori takımlardan çıkar` : `${team.name} favori takımlara ekle`}
+                            aria-pressed={isFavTeam}
+                            title={isFavTeam ? 'Favori takımlardan çıkar' : 'Favori takımlara ekle'}
+                          >
+                            <Star
+                              className="w-3.5 h-3.5"
+                              style={{ color: isFavTeam ? 'var(--fav-color)' : 'var(--text-muted)' }}
+                              fill={isFavTeam ? 'var(--fav-color)' : 'none'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTeam(team)}
+                            className="p-0.5 cursor-pointer hover:opacity-80"
+                            aria-label={`${team.name} detayları`}
+                          >
+                            <ArrowRight className="w-3 h-3 text-red-500" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                !teamLoading && (
+                  <div className="text-[11px] px-1 py-1" style={{ color: 'var(--text-muted)' }}>
+                    Eşleşen takım bulunamadı.
+                  </div>
+                )
+              )}
+            </div>
+
+            {/* Players */}
+            <div
+              className="rounded-lg border p-2 space-y-1.5"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              <div className="flex items-center gap-1 text-[10.5px] font-extrabold px-1" style={{ color: 'var(--text-muted)' }}>
+                <Users className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                <span>Oyuncular</span>
+              </div>
+              {matchedPlayers.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onJumpToPlayers(p.name)}
+                  className="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
+                  style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                >
+                  <span className="font-bold truncate">{p.name}</span>
+                  <span className="text-[10.5px] font-mono-tabular font-bold text-emerald-500 shrink-0">
+                    {p.marketValue}
+                  </span>
+                </button>
+              ))}
               <button
                 type="button"
-                onClick={() => setLeagueQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-                aria-label="Temizle"
+                onClick={() => onJumpToPlayers(trimmedQuery)}
+                className="w-full px-2 py-1 text-[11px] font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-between cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <span className="truncate">&quot;{trimmedQuery}&quot; tüm oyuncular</span>
+                <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
               </button>
-            )}
+            </div>
           </div>
         )}
 
@@ -388,8 +593,7 @@ export function LeagueSidebar({
         )}
       </div>
 
-      {/* Empty Ad Slot in Sidebar */}
-      <AdSlotCard variant="sidebar" lang={lang} onContact={onOpenAdContact} />
+      {!isPremium && <SidebarAdBanner lang={lang} onContactClick={onOpenAdContact} />}
     </aside>
   );
 }
