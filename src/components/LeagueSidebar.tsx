@@ -21,7 +21,6 @@ interface LeagueSidebarProps {
   onSelectTeam: (team: TeamSearchResult) => void;
   onJumpToPlayers: (query: string) => void;
   onOpenAdContact: (placement: string) => void;
-  isPremium?: boolean;
 }
 
 const LEAGUE_REGION_TABS = ['Tümü', 'Türkiye', 'Avrupa', 'Amerika', 'Dünya'] as const;
@@ -83,7 +82,6 @@ export function LeagueSidebar({
   onSelectTeam,
   onJumpToPlayers,
   onOpenAdContact,
-  isPremium,
 }: LeagueSidebarProps) {
   const [regionFilter, setRegionFilter] = useState<string>('Tümü');
   const [leagueQuery, setLeagueQuery] = useState<string>('');
@@ -593,7 +591,7 @@ export function LeagueSidebar({
         )}
       </div>
 
-      {!isPremium && <SidebarAdBanner lang={lang} onContactClick={onOpenAdContact} />}
+      <SidebarAdBanner lang={lang} onContactClick={onOpenAdContact} />
     </aside>
   );
 }

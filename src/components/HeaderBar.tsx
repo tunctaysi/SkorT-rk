@@ -19,14 +19,12 @@ import {
   ThumbsUp,
   FolderTree,
   ChevronDown,
-  Download,
 } from 'lucide-react';
 import { SkorTurkEmblem } from './SkorTurkEmblem';
 
 export type NavTab =
   | 'all'
   | 'cups'
-  | 'standings'
   | 'live'
   | 'arena'
   | 'coupon'
@@ -48,7 +46,6 @@ interface HeaderBarProps {
   onRequestNotifications: () => void;
   onOpenSettings: () => void;
   onOpenAuth: () => void;
-  onInstallPwa?: () => void;
 }
 
 export function HeaderBar({
@@ -63,7 +60,6 @@ export function HeaderBar({
   onRequestNotifications,
   onOpenSettings,
   onOpenAuth,
-  onInstallPwa,
 }: HeaderBarProps) {
   const t = UI_TEXT[lang];
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -260,21 +256,6 @@ export function HeaderBar({
             ) : (
               <Bell className="w-4 h-4" aria-hidden="true" />
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onInstallPwa}
-            title="Ana Ekrana İndir (PWA)"
-            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors"
-            style={{
-              backgroundColor: 'rgba(132, 204, 22, 0.12)',
-              borderColor: 'rgba(132, 204, 22, 0.45)',
-              color: '#84CC16',
-            }}
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Ana Ekrana İndir</span>
           </button>
 
           <button

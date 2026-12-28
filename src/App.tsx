@@ -393,32 +393,6 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
     getNotificationStatus()
   );
   const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-
-  useEffect(() => {
-    const handler = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
-
-  const handleInstallPwa = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setDeferredPrompt(null);
-      }
-    } else {
-      window.alert(
-        lang === 'en'
-          ? 'To install GoleBak on your home screen, tap your browser menu (...) and select "Add to Home Screen" or "Install App".'
-          : 'GoleBak uygulamasını ana ekranınıza eklemek için tarayıcı menüsünden (...) "Ana Ekrana Ekle" veya "Uygulamayı Yükle" seçeneğini kullanabilirsiniz.'
-      );
-    }
-  };
 
   const handleRequestNotifications = useCallback(async () => {
     const next = await requestNotificationPermission();
@@ -1019,7 +993,6 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
         onRequestNotifications={handleRequestNotifications}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
-        onInstallPwa={handleInstallPwa}
       />
 
       {/* PC & Mobile Notification Permission Prompt */}
@@ -1389,7 +1362,6 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
                     favoriteTeams={favoriteTeams}
                     mode={sidebarMode}
                     lang={lang}
-                    isPremium={user?.isPremium}
                     onSelectLeague={(slug) => setSelectedLeague(slug)}
                     onToggleFavoriteLeague={toggleFavoriteLeague}
                     onToggleFavoriteTeam={toggleFavoriteTeam}
@@ -1452,7 +1424,6 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
                         favoriteTeams={favoriteTeams}
                         mode={sidebarMode}
                         lang={lang}
-                        isPremium={user?.isPremium}
                         onSelectLeague={(slug) => {
                           setSelectedLeague(slug);
                           setShowMobileLeagues(false);
@@ -1901,7 +1872,7 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
                       </div>
 
                       {/* Insert prominent empty Ad Slots inside the feed */}
-                      {!user?.isPremium && (groupIdx === 0 || groupIdx === 2) && (
+                      {(groupIdx === 0 || groupIdx === 2) && (
                         <AdSlotCard
                           variant="banner"
                           lang={lang}
@@ -1913,7 +1884,7 @@ function getGuaranteedFallbackMatches(sport: SportKey, dateStr: string): MatchSu
                 )}
 
                 {/* Bottom prominent Ad Slot right above footer */}
-                {!loading && !user?.isPremium && (
+                {!loading && (
                   <AdSlotCard
                     variant="banner"
                     lang={lang}
