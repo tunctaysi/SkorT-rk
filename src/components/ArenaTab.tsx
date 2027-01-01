@@ -24,6 +24,7 @@ import type {
   PublicUser,
 } from '../types/match';
 import { formatOdd } from '../utils/formatters';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import { TeamColorBadge } from './TeamColorBadge';
 
 interface ArenaTabProps {
@@ -195,7 +196,7 @@ export function ArenaTab({
           const res = await fetch('/api/arena/settle', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ matches: compact }),
+            body: JSON.stringify({}),
           });
           if (res.ok) {
             const data = (await res.json()) as {
@@ -304,9 +305,10 @@ export function ArenaTab({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/arena/coupons', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           userId: user.id,
           username: user.username || user.name,

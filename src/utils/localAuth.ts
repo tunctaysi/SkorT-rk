@@ -1,13 +1,15 @@
-import type { LocalUser, PublicUser, UserPreferences } from '../types/match';
+import type { PublicUser, UserPreferences } from '../types/match';
 
-const USERS_KEY = 'golebak_local_users_v1';
 const LEGACY_USERS_KEY = 'matchly_local_users_v1';
+const USERS_KEY = 'golebak_local_users_v1';
 const SESSION_KEY = 'golebak_session_user_id_v1';
 const LEGACY_SESSION_KEY = 'matchly_session_user_id_v1';
+const AVATAR_CACHE_PREFIX = 'golebak_avatar_v1_';
 const PREFS_KEY = 'golebak_preferences_v1';
 const LEGACY_PREFS_KEY = 'matchly_preferences_v1';
 const FAV_PREFIX = 'golebak_favorites_v1_';
 const FAV_LEAGUES_PREFIX = 'golebak_fav_leagues_v1_';
+const FAV_TEAMS_PREFIX = 'golebak_fav_teams_v1_';
 
 // Pre-populated major leagues AND major cups for Favorites
 export const DEFAULT_FAVORITE_LEAGUES_AND_CUPS: string[] = [
@@ -56,35 +58,19 @@ function safeWriteJson(key: string, value: unknown): void {
   }
 }
 
-function toHex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+/** Purge legacy local password-hash records so credentials never sit in localStorage. */
+function purgeLegacyLocalAuthStorage(): void {
+  try {
+    localStorage.removeItem(USERS_KEY);
+    localStorage.removeItem(LEGACY_USERS_KEY);
+    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(LEGACY_SESSION_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
-async function hashPassword(password: string, salt: string): Promise<string> {
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const data = new TextEncoder().encode(`${salt}:${password}`);
-    const digest = await crypto.subtle.digest('SHA-256', data);
-    return toHex(digest);
-  }
-  let h = 2166136261;
-  const input = `${salt}:${password}`;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, '0');
-}
-
-function generateSalt(): string {
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const arr = new Uint8Array(12);
-    crypto.getRandomValues(arr);
-    return toHex(arr.buffer);
-  }
-  return Math.random().toString(36).slice(2, 14);
-}
+purgeLegacyLocalAuthStorage();
 
 export function sanitizeUsername(raw: string): string {
   return raw
@@ -94,146 +80,50 @@ export function sanitizeUsername(raw: string): string {
     .slice(0, 24);
 }
 
-function toPublicUser(u: LocalUser): PublicUser {
-  const fallbackUsername =
-    sanitizeUsername(u.username || u.name || u.email.split('@')[0] || 'Taraftar') || 'Taraftar';
-  return {
-    id: u.id,
-    name: u.name,
-    username: fallbackUsername,
-    email: u.email,
-    favoriteColor: u.favoriteColor,
-    avatarDataUrl: u.avatarDataUrl,
-    createdAt: u.createdAt,
-  };
-}
-
-function readUsers(): LocalUser[] {
-  const current = safeReadJson<LocalUser[]>(USERS_KEY, []);
-  if (current.length > 0) return current;
-  return safeReadJson<LocalUser[]>(LEGACY_USERS_KEY, []);
-}
-
+/** Authentication is handled exclusively by Firebase Auth; never trust localStorage sessions. */
 export function getCurrentUser(): PublicUser | null {
-  const userId =
-    safeReadJson<string | null>(SESSION_KEY, null) ??
-    safeReadJson<string | null>(LEGACY_SESSION_KEY, null);
-  if (!userId) return null;
-  const users = readUsers();
-  const found = users.find((u) => u.id === userId);
-  return found ? toPublicUser(found) : null;
-}
-
-export async function registerLocalUser(params: {
-  name: string;
-  username: string;
-  email: string;
-  password: string;
-  favoriteColor: string;
-}): Promise<{ user?: PublicUser; error?: string }> {
-  const name = params.name.trim();
-  const username = sanitizeUsername(params.username || params.name);
-  const email = params.email.trim().toLowerCase();
-  const password = params.password;
-
-  if (name.length < 2) return { error: 'Ad soyad en az 2 karakter olmalıdır.' };
-  if (username.length < 3) return { error: 'Kullanıcı adı en az 3 karakter olmalıdır.' };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { error: 'Lütfen geçerli bir e-posta adresi girin.' };
-  }
-  if (password.length < 6) {
-    return { error: 'Şifre en az 6 karakter olmalıdır.' };
-  }
-
-  const users = readUsers();
-  if (users.some((u) => u.email === email)) {
-    return { error: 'Bu e-posta adresi ile zaten kayıtlı bir hesap var.' };
-  }
-  if (users.some((u) => (u.username || '').toLowerCase() === username.toLowerCase())) {
-    return { error: 'Bu kullanıcı adı zaten alınmış. Farklı bir kullanıcı adı seçin.' };
-  }
-
-  const salt = generateSalt();
-  const passwordHash = await hashPassword(password, salt);
-  const newUser: LocalUser = {
-    id: `u_${Date.now().toString(36)}_${generateSalt().slice(0, 6)}`,
-    name,
-    username,
-    email,
-    passwordHash,
-    salt,
-    favoriteColor: params.favoriteColor || '#DC2626',
-    createdAt: new Date().toISOString(),
-  };
-
-  users.push(newUser);
-  safeWriteJson(USERS_KEY, users);
-  safeWriteJson(SESSION_KEY, newUser.id);
-
-  const guestFavs = loadFavorites(null);
-  if (guestFavs.length > 0) {
-    saveFavorites(newUser.id, guestFavs);
-  }
-
-  return { user: toPublicUser(newUser) };
-}
-
-export async function quickSignInWithUsername(params: {
-  username: string;
-  favoriteColor: string;
-}): Promise<{ user?: PublicUser; error?: string }> {
-  const username = sanitizeUsername(params.username);
-  if (username.length < 3) {
-    return { error: 'Kullanıcı adı en az 3 karakter olmalıdır.' };
-  }
-  const users = readUsers();
-  const existing = users.find((u) => (u.username || '').toLowerCase() === username.toLowerCase());
-  if (existing) {
-    safeWriteJson(SESSION_KEY, existing.id);
-    return { user: toPublicUser(existing) };
-  }
-  const newUser: LocalUser = {
-    id: `u_${Date.now().toString(36)}_${generateSalt().slice(0, 6)}`,
-    name: username,
-    username,
-    email: `${username.toLowerCase()}@golebak.local`,
-    passwordHash: '',
-    salt: '',
-    favoriteColor: params.favoriteColor || '#DC2626',
-    createdAt: new Date().toISOString(),
-  };
-  users.push(newUser);
-  safeWriteJson(USERS_KEY, users);
-  safeWriteJson(SESSION_KEY, newUser.id);
-  return { user: toPublicUser(newUser) };
-}
-
-export async function loginLocalUser(params: {
-  email: string;
-  password: string;
-}): Promise<{ user?: PublicUser; error?: string }> {
-  const email = params.email.trim().toLowerCase();
-  const users = readUsers();
-  const found = users.find((u) => u.email === email);
-  if (!found) {
-    return { error: 'Bu e-posta adresiyle kayıtlı hesap bulunamadı.' };
-  }
-
-  const attempt = await hashPassword(params.password, found.salt);
-  if (attempt !== found.passwordHash) {
-    return { error: 'Şifre hatalı. Lütfen tekrar deneyin.' };
-  }
-
-  safeWriteJson(SESSION_KEY, found.id);
-  return { user: toPublicUser(found) };
+  purgeLegacyLocalAuthStorage();
+  return null;
 }
 
 export function logoutLocalUser(): void {
+  purgeLegacyLocalAuthStorage();
+}
+
+export function loadCachedAvatar(userId: string): string | undefined {
   try {
-    localStorage.removeItem(SESSION_KEY);
-    localStorage.removeItem(LEGACY_SESSION_KEY);
+    const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (!safeId) return undefined;
+    const raw = localStorage.getItem(`${AVATAR_CACHE_PREFIX}${safeId}`);
+    if (
+      raw &&
+      raw.length <= 250_000 &&
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw)
+    ) {
+      return raw;
+    }
+    return undefined;
   } catch {
-    // ignore
+    return undefined;
+  }
+}
+
+export function saveCachedAvatar(userId: string, dataUrl: string | null): void {
+  try {
+    const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (!safeId) return;
+    if (dataUrl === null) {
+      localStorage.removeItem(`${AVATAR_CACHE_PREFIX}${safeId}`);
+      return;
+    }
+    if (
+      dataUrl.length <= 250_000 &&
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)
+    ) {
+      localStorage.setItem(`${AVATAR_CACHE_PREFIX}${safeId}`, dataUrl);
+    }
+  } catch {
+    // ignore quota errors
   }
 }
 
@@ -241,67 +131,62 @@ export function updateLocalUserProfile(
   userId: string,
   patch: { name: string; username: string; favoriteColor: string; avatarDataUrl?: string | null }
 ): { user?: PublicUser; error?: string } {
-  const users = readUsers();
-  const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) return { error: 'Kullanıcı bulunamadı.' };
-
-  const cleanUsername = sanitizeUsername(patch.username || users[idx].username || patch.name);
+  if (!userId) return { error: 'Kullanıcı bulunamadı.' };
+  const cleanUsername = sanitizeUsername(patch.username || patch.name);
   if (cleanUsername.length < 3) {
     return { error: 'Kullanıcı adı en az 3 karakter olmalıdır.' };
   }
-  if (
-    users.some(
-      (u, i) => i !== idx && (u.username || '').toLowerCase() === cleanUsername.toLowerCase()
-    )
-  ) {
-    return { error: 'Bu kullanıcı adı başka bir üyeye ait.' };
+  if (patch.avatarDataUrl !== undefined) {
+    saveCachedAvatar(userId, patch.avatarDataUrl);
   }
-
-  const nextAvatar =
-    patch.avatarDataUrl === null
-      ? undefined
-      : patch.avatarDataUrl !== undefined
-        ? patch.avatarDataUrl
-        : users[idx].avatarDataUrl;
-
-  users[idx] = {
-    ...users[idx],
-    name: patch.name.trim() || users[idx].name,
-    username: cleanUsername,
-    favoriteColor: patch.favoriteColor || users[idx].favoriteColor,
-    avatarDataUrl: nextAvatar,
+  const safeColor = /^#[0-9A-Fa-f]{6}$/.test(patch.favoriteColor)
+    ? patch.favoriteColor
+    : '#DC2626';
+  return {
+    user: {
+      id: userId,
+      name: patch.name.trim().slice(0, 60) || cleanUsername,
+      username: cleanUsername,
+      email: '',
+      favoriteColor: safeColor,
+      avatarDataUrl:
+        patch.avatarDataUrl === null
+          ? undefined
+          : patch.avatarDataUrl ?? loadCachedAvatar(userId),
+      createdAt: new Date().toISOString(),
+    },
   };
-  safeWriteJson(USERS_KEY, users);
-  return { user: toPublicUser(users[idx]) };
 }
 
 export function loadFavorites(userId: string | null): string[] {
-  return safeReadJson<string[]>(`${FAV_PREFIX}${userId ?? 'guest'}`, []);
+  const list = safeReadJson<string[]>(`${FAV_PREFIX}${userId ?? 'guest'}`, []);
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string').slice(0, 100) : [];
 }
 
 export function saveFavorites(userId: string | null, ids: string[]): void {
-  safeWriteJson(`${FAV_PREFIX}${userId ?? 'guest'}`, Array.from(new Set(ids)));
+  safeWriteJson(`${FAV_PREFIX}${userId ?? 'guest'}`, Array.from(new Set(ids)).slice(0, 100));
 }
 
 export function loadFavoriteLeagues(userId: string | null): string[] {
-  return safeReadJson<string[]>(
+  const list = safeReadJson<string[]>(
     `${FAV_LEAGUES_PREFIX}${userId ?? 'guest'}`,
     DEFAULT_FAVORITE_LEAGUES_AND_CUPS
   );
+  return Array.isArray(list)
+    ? list.filter((x): x is string => typeof x === 'string').slice(0, 60)
+    : DEFAULT_FAVORITE_LEAGUES_AND_CUPS;
 }
 
 export function saveFavoriteLeagues(userId: string | null, keys: string[]): void {
-  safeWriteJson(`${FAV_LEAGUES_PREFIX}${userId ?? 'guest'}`, Array.from(new Set(keys)));
+  safeWriteJson(`${FAV_LEAGUES_PREFIX}${userId ?? 'guest'}`, Array.from(new Set(keys)).slice(0, 60));
 }
-
-const FAV_TEAMS_PREFIX = 'golebak_fav_teams_v1_';
 
 export function loadFavoriteTeams(userId: string | null): import('../types/match').TeamSearchResult[] {
   const list = safeReadJson<import('../types/match').TeamSearchResult[]>(
     `${FAV_TEAMS_PREFIX}${userId ?? 'guest'}`,
     []
   );
-  return Array.isArray(list) ? list : [];
+  return Array.isArray(list) ? list.slice(0, 40) : [];
 }
 
 export function saveFavoriteTeams(

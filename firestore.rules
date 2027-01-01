@@ -35,7 +35,10 @@ service cloud.firestore {
       return !(key in data) || (
         data[key] is list &&
         data[key].size() <= maxSize &&
-        (data[key].size() == 0 || (data[key][0] is string && data[key][0].size() <= 128))
+        (data[key].size() == 0 || (
+          data[key][0] is string && data[key][0].size() <= 128 &&
+          data[key][data[key].size() - 1] is string && data[key][data[key].size() - 1].size() <= 128
+        ))
       );
     }
 
@@ -48,6 +51,7 @@ service cloud.firestore {
         isValidString(data.email, 3, 254) &&
         data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
         isValidString(data.username, 3, 24) &&
+        data.username.matches('^[a-zA-Z0-9_çğıöşüÇĞİÖŞÜ.-]{3,24}$') &&
         isValidString(data.displayName, 1, 60) &&
         isValidString(data.favoriteColor, 4, 7) &&
         data.favoriteColor.matches('^#[0-9A-Fa-f]{6}$') &&
@@ -107,6 +111,7 @@ service cloud.firestore {
           'soundEnabled', 'showDangerAlerts', 'showBettingBulletin', 'brightness',
           'createdAt', 'updatedAt'
         ]) &&
+        request.auth.token.email is string &&
         incoming().email == request.auth.token.email &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&

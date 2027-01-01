@@ -11,7 +11,7 @@ import {
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { ensureAndLoadCloudProfile, saveCloudProfileIdentity } from '../lib/firestoreSync';
 import { THEME_OPTIONS } from '../utils/formatters';
-import { getFirebaseAuthErrorMessage, resendVerificationEmail } from '../lib/firebase';
+import { getFirebaseAuthErrorMessage, getFirebaseAuthHeaders, resendVerificationEmail } from '../lib/firebase';
 
 interface AuthModalProps {
   user: PublicUser | null;
@@ -106,14 +106,19 @@ export function AuthModal({
       setError('Lütfen JPEG, PNG veya WebP formatında bir fotoğraf seçin.');
       return;
     }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Profil fotoğrafı en fazla 5 MB olabilir.');
+      return;
+    }
     setError(null);
     setSuccessMsg(null);
     setAvatarBusy(true);
     try {
       const dataUrl = await resizeImageToDataUrl(file);
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/profile/avatar-check', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ userId: user.id, dataUrl }),
       });
       const data = (await res.json()) as { ok?: boolean; avatarDataUrl?: string; error?: string };
@@ -155,7 +160,12 @@ export function AuthModal({
       favoriteColor: user.favoriteColor,
       avatarDataUrl: null,
     });
-    fetch(`/api/profile/avatar/${encodeURIComponent(user.id)}`, { method: 'DELETE' }).catch(() => {});
+    void getFirebaseAuthHeaders().then((authHeaders) =>
+      fetch(`/api/profile/avatar/${encodeURIComponent(user.id)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      }).catch(() => {})
+    );
     if (updated.user) {
       onAuthChange({
         ...updated.user,

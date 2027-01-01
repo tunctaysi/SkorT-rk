@@ -116,14 +116,36 @@ function normalizeDateParam(raw: unknown): string {
   return `${y}${m}${d}`;
 }
 
+const ALLOWED_UPSTREAM_HOSTS = new Set([
+  'site.api.espn.com',
+  'site.web.api.espn.com',
+  'sports.core.api.espn.com',
+]);
+
+function isAllowedUpstreamUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && ALLOWED_UPSTREAM_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 async function fetchJson(url: string, timeoutMs = 8000): Promise<Record<string, unknown>> {
+  if (!isAllowedUpstreamUrl(url)) {
+    throw new Error('Blocked upstream URL');
+  }
   const res = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; GoleBak/1.0)',
       Accept: 'application/json',
     },
+    redirect: 'follow',
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (res.url && !isAllowedUpstreamUrl(res.url)) {
+    throw new Error('Blocked upstream redirect');
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as Record<string, unknown>;
 }
@@ -787,8 +809,49 @@ function getQueryParam(req: any, key: string): string {
   }
 }
 
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:' && (u.hostname === 'golebak.com' || u.hostname === 'www.golebak.com')) {
+      return true;
+    }
+    if (u.protocol === 'https:' && u.hostname.endsWith('.run.app')) {
+      return true;
+    }
+    if (
+      (u.protocol === 'http:' || u.protocol === 'https:') &&
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = String(req?.headers?.origin ?? '');
+  if (origin && isAllowedCorsOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  const method = String(req?.method ?? 'GET').toUpperCase();
+  if (method === 'OPTIONS') {
+    res.status(origin && isAllowedCorsOrigin(origin) ? 204 : 403).end();
+    return;
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
   const route = getQueryParam(req, 'route').toLowerCase();
 
   try {
@@ -813,7 +876,8 @@ export default async function handler(req: any, res: any) {
         if (
           u.protocol === 'https:' &&
           /^([a-z0-9-]+\.)*espncdn\.com$/i.test(u.hostname) &&
-          /\/teamlogos\//i.test(u.pathname)
+          /\/teamlogos\//i.test(u.pathname) &&
+          !u.pathname.includes('..')
         ) {
           parsed = u;
         }
@@ -830,12 +894,26 @@ export default async function handler(req: any, res: any) {
       candidates.push(href);
       for (const target of candidates) {
         try {
-          const upstream = await fetch(target, { signal: AbortSignal.timeout(6000) });
+          const upstream = await fetch(target, {
+            redirect: 'follow',
+            signal: AbortSignal.timeout(6000),
+          });
+          if (upstream.url) {
+            const finalHost = new URL(upstream.url).hostname;
+            if (!/^([a-z0-9-]+\.)*espncdn\.com$/i.test(finalHost)) continue;
+          }
           if (upstream.ok) {
-            const ct = upstream.headers.get('content-type') || 'image/png';
+            const ct = String(upstream.headers.get('content-type') || 'image/png')
+              .split(';')[0]
+              .trim()
+              .toLowerCase();
             if (ct.startsWith('image/')) {
-              const buf = Buffer.from(await upstream.arrayBuffer());
+              const arr = await upstream.arrayBuffer();
+              if (arr.byteLength === 0 || arr.byteLength > 2 * 1024 * 1024) continue;
+              const buf = Buffer.from(arr);
               res.setHeader('Content-Type', ct);
+              res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+              res.setHeader('X-Content-Type-Options', 'nosniff');
               res.setHeader('Cache-Control', 'public, s-maxage=86400, max-age=86400');
               res.status(200).send(buf);
               return;
@@ -1461,8 +1539,13 @@ export default async function handler(req: any, res: any) {
     if (route === 'match') {
       const sportRaw = getQueryParam(req, 'sport').toLowerCase();
       const league = getQueryParam(req, 'league').toLowerCase();
-      const eventId = getQueryParam(req, 'eventId').replace(/[^0-9a-zA-Z_-]/g, '');
-      if (!VALID_SPORTS.has(sportRaw) || !/^[a-z0-9._-]{2,45}$/i.test(league) || !eventId) {
+      const eventId = getQueryParam(req, 'eventId').trim();
+      if (
+        !VALID_SPORTS.has(sportRaw) ||
+        !/^[a-z0-9._-]{2,45}$/i.test(league) ||
+        league.includes('..') ||
+        !/^\d{1,15}$/.test(eventId)
+      ) {
         res.status(400).json({ error: 'Geçersiz maç parametresi.' });
         return;
       }

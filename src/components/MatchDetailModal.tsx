@@ -46,6 +46,7 @@ import {
   translatePeriodTextTr,
 } from '../utils/matchTurkish';
 import { filterProfanity } from '../utils/profanity';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import { TeamColorBadge } from './TeamColorBadge';
 import { MatchSimulation } from './MatchSimulation';
 
@@ -475,9 +476,10 @@ export function MatchDetailModal({
     setChatSending(true);
     setChatNotice(null);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/community/chat/${encodeURIComponent(match.id)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           userId: user.id,
           username: user.username || user.name,
@@ -516,9 +518,10 @@ export function MatchDetailModal({
     setForumSending(true);
     setForumNotice(null);
     try {
+      const authHeaders = await getFirebaseAuthHeaders();
       const res = await fetch(`/api/community/forum/${encodeURIComponent(match.id)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           userId: user.id,
           username: user.username || user.name,
@@ -528,23 +531,27 @@ export function MatchDetailModal({
           comment: cleanText,
         }),
       });
-      const data = (await res.json()) as { post?: ForumPostItem; points?: number };
-      if (data.post) {
-        setForumPosts((prev) => [data.post!, ...prev]);
-        setForumComment('');
-        setForumScore('');
-        setForumNotice(
-          `Tahmininiz yayınlandı! +10 sadakat puanı kazandınız (Toplam: ${data.points ?? 10} P)`
-        );
+      const data = (await res.json()) as { post?: ForumPostItem; points?: number; error?: string };
+      if (!res.ok || !data.post) {
+        setForumNotice(data.error ?? 'Yorum şu anda gönderilemedi.');
+        return;
       }
+      setForumPosts((prev) => [data.post!, ...prev]);
+      setForumComment('');
+      setForumScore('');
+      setForumNotice(
+        `Tahmininiz yayınlandı! +10 sadakat puanı kazandınız (Toplam: ${data.points ?? 10} P)`
+      );
     } finally {
       setForumSending(false);
     }
   };
 
   const handleLikePost = async (postId: string) => {
+    const authHeaders = await getFirebaseAuthHeaders();
     const res = await fetch(`/api/community/forum/${encodeURIComponent(match.id)}/${encodeURIComponent(postId)}/like`, {
       method: 'POST',
+      headers: authHeaders,
     });
     const data = (await res.json()) as { likes?: number };
     if (typeof data.likes === 'number') {

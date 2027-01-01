@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -1145,17 +1146,41 @@ function computeXgFromStats(
   };
 }
 
+const ALLOWED_UPSTREAM_HOSTS = new Set([
+  'site.api.espn.com',
+  'site.web.api.espn.com',
+  'sports.core.api.espn.com',
+  'geocoding-api.open-meteo.com',
+  'api.open-meteo.com',
+]);
+
+function isAllowedUpstreamUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && ALLOWED_UPSTREAM_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<Record<string, unknown>> {
+  if (!isAllowedUpstreamUrl(url)) {
+    throw new Error('Blocked upstream URL');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
       signal: controller.signal,
+      redirect: 'follow',
       headers: {
-        'User-Agent': 'Skorturk/2.0 (+live-sports-scoreboard)',
+        'User-Agent': 'GoleBak/2.0 (+live-sports-scoreboard)',
         Accept: 'application/json',
       },
     });
+    if (response.url && !isAllowedUpstreamUrl(response.url)) {
+      throw new Error('Blocked upstream redirect');
+    }
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -2170,10 +2195,279 @@ async function enrichLiveSoccerQuickStats(matches: ReturnType<typeof mapEspnEven
   });
 }
 
+interface VerifiedAuthUser {
+  uid: string;
+  email?: string;
+}
+
+interface AuthedRequest extends Request {
+  authUser?: VerifiedAuthUser;
+}
+
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeObjectKey(key: string): boolean {
+  return (
+    typeof key === 'string' &&
+    key.length >= 1 &&
+    key.length <= 128 &&
+    !UNSAFE_OBJECT_KEYS.has(key) &&
+    /^[a-zA-Z0-9._-]+$/.test(key)
+  );
+}
+
+function stripControlChars(raw: string): string {
+  return raw.replace(/[\u0000-\u001F\u007F]/g, ' ');
+}
+
+function readFirebaseProjectId(): string {
+  if (process.env.FIREBASE_PROJECT_ID) {
+    return process.env.FIREBASE_PROJECT_ID.trim();
+  }
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: unknown };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // ignore read failure
+  }
+  return '';
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+let googleCertsCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (googleCertsCache && googleCertsCache.expiresAt > now) {
+    return googleCertsCache.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(5000) }
+  );
+  if (!resp.ok) throw new Error('Unable to fetch Firebase public keys');
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') ?? '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.min(86400, Math.max(300, Number(maxAgeMatch[1]))) : 3600;
+  googleCertsCache = { certs, expiresAt: now + ttlSec * 1000 };
+  return certs;
+}
+
+function base64UrlDecode(input: string): Buffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4;
+  return Buffer.from(pad ? normalized + '='.repeat(4 - pad) : normalized, 'base64');
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedAuthUser | null> {
+  if (!FIREBASE_PROJECT_ID || !token || token.length > 8192) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as {
+      alg?: unknown;
+      kid?: unknown;
+    };
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
+
+    const certs = await getGoogleSecureTokenCerts();
+    const cert = Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : null;
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signature = base64UrlDecode(parts[2]);
+    if (!verifier.verify(cert, signature)) return null;
+
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as Record<string, unknown>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const iss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (payload.iss !== iss || payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+    if (typeof payload.sub !== 'string' || !isSafeObjectKey(payload.sub)) return null;
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  const authHeader = String(req.headers.authorization ?? '');
+  const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
+  if (!match) {
+    res.status(401).json({ error: 'Bu işlem için giriş yapmanız gerekiyor.' });
+    return;
+  }
+  const verified = await verifyFirebaseIdToken(match[1]);
+  if (!verified) {
+    res.status(401).json({ error: 'Oturumunuz doğrulanamadı. Lütfen tekrar giriş yapın.' });
+    return;
+  }
+  req.authUser = verified;
+  next();
+}
+
+function getClientIp(req: Request): string {
+  const raw = req.ip || req.socket.remoteAddress || 'unknown';
+  return String(raw).slice(0, 64);
+}
+
+function hashClientKey(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 20);
+}
+
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  message: string;
+  keyFn?: (req: AuthedRequest) => string;
+  skip?: (req: Request) => boolean;
+}) {
+  const buckets = new Map<string, number[]>();
+  const MAX_KEYS = 5000;
+
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (options.skip?.(req)) {
+      next();
+      return;
+    }
+    const now = Date.now();
+    const key = options.keyFn ? options.keyFn(req) : getClientIp(req);
+    const list = (buckets.get(key) ?? []).filter((ts) => now - ts < options.windowMs);
+    if (list.length >= options.max) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(options.windowMs / 1000))));
+      res.status(429).json({ error: options.message });
+      return;
+    }
+    list.push(now);
+    if (!buckets.has(key) && buckets.size >= MAX_KEYS) {
+      const oldest = buckets.keys().next().value;
+      if (oldest) buckets.delete(oldest);
+    }
+    buckets.set(key, list);
+    next();
+  };
+}
+
+function isAllowedCorsOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:' && (u.hostname === 'golebak.com' || u.hostname === 'www.golebak.com')) {
+      return true;
+    }
+    if (u.protocol === 'https:' && u.hostname.endsWith('.run.app')) {
+      return true;
+    }
+    if (
+      (u.protocol === 'http:' || u.protocol === 'https:') &&
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function createServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '500kb' }));
+
+  // Security headers across all responses (keeps AI Studio preview iframe working)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    if (process.env.NODE_ENV === 'production' || req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (req.path.startsWith('/api/')) {
+      const origin = String(req.headers.origin ?? '');
+      if (origin && isAllowedCorsOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(origin && isAllowedCorsOrigin(origin) ? 204 : 403).end();
+        return;
+      }
+    }
+    next();
+  });
+
+  // Global rate limit for API traffic (excludes health and logo cache)
+  app.use(
+    '/api',
+    createRateLimiter({
+      windowMs: 60_000,
+      max: 180,
+      message: 'Çok fazla istek gönderildi. Lütfen kısa bir süre sonra tekrar deneyin.',
+      skip: (req) => req.path === '/health' || req.path === '/team-logo',
+    })
+  );
+
+  // Scoped body limits: tighter default (100kb), avatar upload route gets 380kb
+  app.use('/api/profile/avatar-check', express.json({ limit: '380kb' }));
+  app.use(express.json({ limit: '100kb' }));
+
+  const aiCouponLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 8,
+    message: 'Yapay zeka kupon limiti aşıldı. Lütfen birkaç dakika sonra tekrar deneyin.',
+  });
+  const avatarCheckLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 6,
+    message: 'Çok fazla profil fotoğrafı denemesi yapıldı. Lütfen biraz bekleyin.',
+  });
+  const adInquiryLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 3,
+    message: 'Çok fazla iletişim formu gönderildi. Lütfen daha sonra tekrar deneyin.',
+  });
+  const chatIpLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 12,
+    message: 'Çok hızlı mesaj gönderiyorsunuz. Lütfen biraz bekleyin.',
+  });
+  const forumLimiter = createRateLimiter({
+    windowMs: 5 * 60_000,
+    max: 5,
+    message: 'Çok sık yorum paylaşıyorsunuz. Lütfen birkaç dakika bekleyin.',
+    keyFn: (req) => req.authUser?.uid || getClientIp(req),
+  });
+  const likeLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    message: 'Çok hızlı beğeni işlemi yapıldı. Lütfen bekleyin.',
+  });
+  const arenaCouponLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 6,
+    message: 'Çok fazla kupon paylaşıldı. Lütfen biraz sonra tekrar deneyin.',
+    keyFn: (req) => req.authUser?.uid || getClientIp(req),
+  });
+  const arenaSettleLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 20,
+    message: 'Çok sık sonuç kontrolü yapıldı. Lütfen bekleyin.',
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, time: Date.now() });
@@ -2215,12 +2509,17 @@ async function createServer() {
     const promise = (async () => {
       try {
         const res = await fetch(targetUrl, {
+          redirect: 'follow',
           headers: {
             'User-Agent': 'Mozilla/5.0 (compatible; GoleBak/1.0)',
             Accept: 'image/png,image/webp,image/svg+xml,image/*,*/*;q=0.8',
           },
           signal: AbortSignal.timeout(7000),
         });
+        if (res.url) {
+          const finalHost = new URL(res.url).hostname;
+          if (!/^([a-z0-9-]+\.)*espncdn\.com$/i.test(finalHost)) return null;
+        }
         if (!res.ok) {
           if (res.status === 404 || res.status === 403 || res.status === 410) {
             logoMissCache.set(targetUrl, Date.now() + LOGO_MISS_TTL_MS);
@@ -2292,6 +2591,8 @@ async function createServer() {
       const img = await fetchEspnImage(candidate);
       if (img) {
         res.setHeader('Content-Type', img.contentType);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.send(img.buf);
@@ -3528,12 +3829,12 @@ async function createServer() {
 
   // Advertiser contact inquiry endpoint (validated, memory-bounded)
   const adInquiries: Array<{ id: string; name: string; email: string; placement: string; message: string; createdAt: string }> = [];
-  app.post('/api/ad-inquiry', (req: Request, res: Response) => {
+  app.post('/api/ad-inquiry', adInquiryLimiter, (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const name = String(body.name ?? '').trim().slice(0, 100);
-    const email = String(body.email ?? '').trim().slice(0, 140);
-    const placement = String(body.placement ?? 'sidebar').trim().slice(0, 60);
-    const message = String(body.message ?? '').trim().slice(0, 1000);
+    const name = stripControlChars(String(body.name ?? '')).trim().slice(0, 100);
+    const email = stripControlChars(String(body.email ?? '')).trim().slice(0, 140);
+    const placement = stripControlChars(String(body.placement ?? 'sidebar')).trim().slice(0, 60);
+    const message = stripControlChars(String(body.message ?? '')).trim().slice(0, 1000);
 
     if (name.length < 2) {
       res.status(400).json({ error: 'Lütfen adınızı veya firma adınızı girin.' });
@@ -3877,13 +4178,43 @@ async function createServer() {
   const COMMUNITY_DATA_DIR = path.resolve(__dirname, 'data');
   const COMMUNITY_FILE = path.join(COMMUNITY_DATA_DIR, 'community.json');
 
+  function hasValidImageMagicBytes(mime: string, buf: Buffer): boolean {
+    if (buf.length < 12) return false;
+    if (mime === 'image/jpeg') {
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mime === 'image/png') {
+      return (
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    }
+    if (mime === 'image/webp') {
+      return (
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    return false;
+  }
+
   function sanitizeAvatarDataUrl(raw: unknown): string | undefined {
     if (typeof raw !== 'string') return undefined;
     const trimmed = raw.trim();
-    if (
-      trimmed.length > 250_000 ||
-      !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
-    ) {
+    if (trimmed.length > 250_000) return undefined;
+    const match = trimmed.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) return undefined;
+    try {
+      const buf = Buffer.from(match[2], 'base64');
+      if (buf.length === 0 || buf.length > 185_000) return undefined;
+      if (!hasValidImageMagicBytes(match[1], buf)) return undefined;
+    } catch {
       return undefined;
     }
     return trimmed;
@@ -4047,15 +4378,23 @@ async function createServer() {
     { lastAt: number; lastText: string; recentTimestamps: number[] }
   >();
 
-  app.post('/api/community/chat/:matchId', (req: Request, res: Response) => {
+  const forumLikeDedup = new Set<string>();
+
+  app.post('/api/community/chat/:matchId', chatIpLimiter, requireFirebaseAuth, (req: AuthedRequest, res: Response) => {
     const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const userId = String(body.userId ?? '').trim().slice(0, 80);
-    const username = String(body.username ?? '').trim().slice(0, 32);
+    const verifiedUid = req.authUser!.uid;
+    const claimedUid = typeof body.userId === 'string' ? body.userId.trim() : '';
+    if (claimedUid && claimedUid !== verifiedUid) {
+      res.status(403).json({ error: 'Başka bir kullanıcı adına mesaj gönderemezsiniz.' });
+      return;
+    }
+    const userId = verifiedUid;
+    const username = stripControlChars(String(body.username ?? '')).trim().slice(0, 32);
     const color = sanitizeHex(body.color, '#DC2626');
-    const rawText = String(body.text ?? '').trim().slice(0, 400);
+    const rawText = stripControlChars(String(body.text ?? '')).trim().slice(0, 400);
 
-    if (!matchId || !userId || username.length < 2 || rawText.length < 2) {
+    if (!isSafeObjectKey(matchId) || !isSafeObjectKey(userId) || username.length < 2 || rawText.length < 2) {
       res.status(400).json({ error: 'Lütfen en az 2 karakterlik anlamlı bir mesaj yazın.' });
       return;
     }
@@ -4102,7 +4441,7 @@ async function createServer() {
     const { cleanText } = filterServerProfanity(rawText);
     const reward = awardLoyaltyPoints(userId, username, color, 'chat', 5);
     const message: StoredChatMessage = {
-      id: `msg_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      id: `msg_${now}_${crypto.randomBytes(4).toString('hex')}`,
       matchId,
       userId,
       username,
@@ -4129,7 +4468,7 @@ async function createServer() {
 
   app.get('/api/community/forum/:matchId', (req: Request, res: Response) => {
     const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
-    if (!matchId) {
+    if (!isSafeObjectKey(matchId)) {
       res.status(400).json({ error: 'Geçersiz maç kimliği.' });
       return;
     }
@@ -4142,18 +4481,24 @@ async function createServer() {
     res.json({ posts });
   });
 
-  app.post('/api/community/forum/:matchId', (req: Request, res: Response) => {
+  app.post('/api/community/forum/:matchId', requireFirebaseAuth, forumLimiter, (req: AuthedRequest, res: Response) => {
     const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const userId = String(body.userId ?? '').trim().slice(0, 80);
-    const username = String(body.username ?? '').trim().slice(0, 32);
+    const verifiedUid = req.authUser!.uid;
+    const claimedUid = typeof body.userId === 'string' ? body.userId.trim() : '';
+    if (claimedUid && claimedUid !== verifiedUid) {
+      res.status(403).json({ error: 'Başka bir kullanıcı adına yorum paylaşamazsınız.' });
+      return;
+    }
+    const userId = verifiedUid;
+    const username = stripControlChars(String(body.username ?? '')).trim().slice(0, 32);
     const color = sanitizeHex(body.color, '#DC2626');
     const predRaw = String(body.prediction ?? 'MS 1').trim();
     const prediction = (VALID_FORUM_PREDS.has(predRaw) ? predRaw : 'Diğer') as StoredForumPost['prediction'];
-    const scoreGuess = String(body.scoreGuess ?? '').trim().slice(0, 10);
-    const rawComment = String(body.comment ?? '').trim().slice(0, 600);
+    const scoreGuess = stripControlChars(String(body.scoreGuess ?? '')).trim().slice(0, 10);
+    const rawComment = stripControlChars(String(body.comment ?? '')).trim().slice(0, 600);
 
-    if (!matchId || !userId || username.length < 2 || rawComment.length < 3) {
+    if (!isSafeObjectKey(matchId) || !isSafeObjectKey(userId) || username.length < 2 || rawComment.length < 3) {
       res.status(400).json({ error: 'Lütfen en az 3 karakterlik bir maç yorumu yazın.' });
       return;
     }
@@ -4161,7 +4506,7 @@ async function createServer() {
     const { cleanText, wasFiltered } = filterServerProfanity(rawComment);
     const reward = awardLoyaltyPoints(userId, username, color, 'forum', 10);
     const post: StoredForumPost = {
-      id: `frm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: `frm_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       matchId,
       userId,
       username,
@@ -4188,15 +4533,32 @@ async function createServer() {
     });
   });
 
-  app.post('/api/community/forum/:matchId/:postId/like', (req: Request, res: Response) => {
+  app.post('/api/community/forum/:matchId/:postId/like', likeLimiter, async (req: AuthedRequest, res: Response) => {
     const matchId = String(req.params.matchId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
     const postId = String(req.params.postId ?? '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    if (!isSafeObjectKey(matchId) || !isSafeObjectKey(postId)) {
+      res.status(400).json({ error: 'Geçersiz istek parametresi.' });
+      return;
+    }
     const list = communityStore.forum[matchId] ?? [];
     const target = list.find((p) => p.id === postId);
     if (!target) {
       res.status(404).json({ error: 'Yorum bulunamadı.' });
       return;
     }
+    const authHeader = String(req.headers.authorization ?? '');
+    const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
+    const verified = match ? await verifyFirebaseIdToken(match[1]) : null;
+    const actor = verified ? `u:${verified.uid}` : `ip:${hashClientKey(getClientIp(req))}`;
+    const dedupKey = `${matchId}:${postId}:${actor}`;
+    if (forumLikeDedup.has(dedupKey)) {
+      res.json({ likes: target.likes });
+      return;
+    }
+    if (forumLikeDedup.size > 20_000) {
+      forumLikeDedup.clear();
+    }
+    forumLikeDedup.add(dedupKey);
     target.likes += 1;
     saveCommunityStore(communityStore);
     res.json({ likes: target.likes });
@@ -4338,16 +4700,22 @@ async function createServer() {
     res.json({ stats, coupons: userCoupons.slice(0, 20) });
   });
 
-  app.post('/api/arena/coupons', (req: Request, res: Response) => {
+  app.post('/api/arena/coupons', requireFirebaseAuth, arenaCouponLimiter, (req: AuthedRequest, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const userId = String(body.userId ?? '').trim().slice(0, 80);
-    const username = String(body.username ?? '').trim().slice(0, 32);
+    const verifiedUid = req.authUser!.uid;
+    const claimedUid = typeof body.userId === 'string' ? body.userId.trim() : '';
+    if (claimedUid && claimedUid !== verifiedUid) {
+      res.status(403).json({ error: 'Başka bir kullanıcı adına kupon paylaşamazsınız.' });
+      return;
+    }
+    const userId = verifiedUid;
+    const username = stripControlChars(String(body.username ?? '')).trim().slice(0, 32);
     const color = sanitizeHex(body.color, '#DC2626');
-    const rawTitle = String(body.title ?? '').trim().slice(0, 80);
-    const rawNote = String(body.note ?? '').trim().slice(0, 300);
+    const rawTitle = stripControlChars(String(body.title ?? '')).trim().slice(0, 80);
+    const rawNote = stripControlChars(String(body.note ?? '')).trim().slice(0, 300);
     const rawLegs = Array.isArray(body.legs) ? body.legs : [];
 
-    if (!userId || username.length < 2) {
+    if (!isSafeObjectKey(userId) || username.length < 2) {
       res.status(400).json({ error: 'Kupon paylaşmak için önce bir kullanıcı adı seçin.' });
       return;
     }
@@ -4447,21 +4815,35 @@ async function createServer() {
     });
   });
 
-  app.post('/api/arena/settle', (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const rawMatches = Array.isArray(body.matches) ? body.matches : [];
-    const resultsByMatchId = new Map<string, { homeScore: number; awayScore: number }>();
-
-    for (const m of rawMatches) {
-      const obj = (m ?? {}) as Record<string, unknown>;
-      const id = String(obj.id ?? '').trim();
-      const state = String(obj.state ?? '').trim();
-      const h = Number(obj.homeScore);
-      const a = Number(obj.awayScore);
-      if (id && state === 'post' && Number.isFinite(h) && Number.isFinite(a)) {
-        resultsByMatchId.set(id, { homeScore: h, awayScore: a });
+  function buildAuthoritativeFinishedScores(): Map<string, { homeScore: number; awayScore: number }> {
+    const scores = new Map<string, { homeScore: number; awayScore: number }>();
+    const ingestList = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        const m = item as {
+          id?: unknown;
+          state?: unknown;
+          home?: { scoreNum?: unknown };
+          away?: { scoreNum?: unknown };
+        };
+        const id = typeof m?.id === 'string' ? m.id : '';
+        const h = Number(m?.home?.scoreNum);
+        const a = Number(m?.away?.scoreNum);
+        if (id && m?.state === 'post' && Number.isFinite(h) && Number.isFinite(a)) {
+          scores.set(id, { homeScore: h, awayScore: a });
+        }
       }
+    };
+    ingestList((liveCache.data as { matches?: unknown } | null)?.matches);
+    for (const entry of scoreboardCache.values()) {
+      ingestList((entry.data as { matches?: unknown } | null)?.matches);
     }
+    return scores;
+  }
+
+  // Never trust client-submitted final scores; only settle against server-cached authoritative results.
+  app.post('/api/arena/settle', arenaSettleLimiter, (_req: Request, res: Response) => {
+    const resultsByMatchId = buildAuthoritativeFinishedScores();
 
     let changed = false;
     let settledCount = 0;
@@ -4635,16 +5017,16 @@ async function createServer() {
       })
     : null;
 
-  app.post('/api/ai-coupon', async (req: Request, res: Response) => {
+  app.post('/api/ai-coupon', aiCouponLimiter, async (req: Request, res: Response) => {
     if (!geminiClient) {
       res.status(503).json({
-        error: 'Yapay zeka servisi için GEMINI_API_KEY yapılandırılmamış. Lütfen Ayarlar > Secrets panelinden anahtarınızı kontrol edin.',
+        error: 'Yapay zeka servisi şu anda kullanılamıyor.',
       });
       return;
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const question = String(body.question ?? '').trim().slice(0, 500);
+    const question = stripControlChars(String(body.question ?? '')).trim().slice(0, 500);
     const riskMode = String(body.riskMode ?? 'banko').trim().slice(0, 20);
     const matchesRaw = Array.isArray(body.matches) ? body.matches.slice(0, 24) : [];
 
@@ -4760,7 +5142,7 @@ async function createServer() {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
         res.status(502).json({
-          error: 'Gemini API anahtarı geçersiz veya yetkisiz. Lütfen Settings > Secrets panelinden kontrol edin.',
+          error: 'Yapay zeka servisi şu anda yetkilendirilemedi. Lütfen daha sonra tekrar deneyin.',
         });
         return;
       }
@@ -4774,10 +5156,16 @@ async function createServer() {
     }
   });
 
-  // Profile avatar upload endpoint (silent content check — never described in UI copy)
-  app.post('/api/profile/avatar-check', async (req: Request, res: Response) => {
+  // Profile avatar upload endpoint (authenticated + magic-byte validated + silent moderation check)
+  app.post('/api/profile/avatar-check', requireFirebaseAuth, avatarCheckLimiter, async (req: AuthedRequest, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const userId = String(body.userId ?? '').trim().slice(0, 80);
+    const verifiedUid = req.authUser!.uid;
+    const claimedUid = typeof body.userId === 'string' ? body.userId.trim() : '';
+    if (claimedUid && claimedUid !== verifiedUid) {
+      res.status(403).json({ error: 'Başka bir kullanıcının profil fotoğrafını değiştiremezsiniz.' });
+      return;
+    }
+    const userId = verifiedUid;
     const dataUrl = sanitizeAvatarDataUrl(body.dataUrl);
 
     if (!dataUrl) {
@@ -4832,7 +5220,7 @@ async function createServer() {
       }
     }
 
-    if (userId) {
+    if (isSafeObjectKey(userId)) {
       communityStore.avatars[userId] = dataUrl;
       saveCommunityStore(communityStore);
     }
@@ -4840,13 +5228,40 @@ async function createServer() {
     res.json({ ok: true, avatarDataUrl: dataUrl });
   });
 
-  app.delete('/api/profile/avatar/:userId', (req: Request, res: Response) => {
+  app.delete('/api/profile/avatar/:userId', requireFirebaseAuth, (req: AuthedRequest, res: Response) => {
     const userId = String(req.params.userId ?? '').trim().slice(0, 80);
-    if (userId && communityStore.avatars[userId]) {
+    if (!isSafeObjectKey(userId) || userId !== req.authUser!.uid) {
+      res.status(403).json({ error: 'Bu işlemi gerçekleştirme yetkiniz yok.' });
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(communityStore.avatars, userId)) {
       delete communityStore.avatars[userId];
       saveCommunityStore(communityStore);
     }
     res.json({ ok: true });
+  });
+
+  // Safe error handler for malformed JSON payloads and unexpected errors (no stack traces)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err
+        ? Number((err as { status?: unknown }).status)
+        : 500;
+    if (req.path.startsWith('/api/')) {
+      if (status === 400 || status === 413) {
+        res.status(status).json({
+          error: status === 413 ? 'Gönderilen veri boyutu çok büyük.' : 'Geçersiz istek gövdesi.',
+        });
+        return;
+      }
+      res.status(500).json({ error: 'Sunucu hatası oluştu. Lütfen tekrar deneyin.' });
+      return;
+    }
+    next(err);
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -4854,7 +5269,7 @@ async function createServer() {
 
   if (!isProd || !fs.existsSync(distPath)) {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
